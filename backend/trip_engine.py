@@ -401,6 +401,75 @@ def get_weather(code, lat, lng):
         return {"temp_c": None, "visibility_m": None, "label": "Unavailable", "foggy": False}
 
 
+
+def get_weather_batch(stations):
+    cache = _read_json(WEATHER_CACHE, {})
+    now = int(time.time())
+    out = {}
+    need = []
+    for st in stations:
+        code = st.get("code")
+        if not code:
+            continue
+        hit = cache.get(code)
+        if hit and now - hit.get("ts", 0) < 900:
+            out[code] = hit["data"]
+            continue
+        lat, lng = st.get("lat"), st.get("lng")
+        if lat is None or lng is None:
+            meta = get_station_meta(code)
+            lat, lng = meta.get("lat"), meta.get("lng")
+        if lat is None or lng is None:
+            out[code] = {"temp_c": None, "visibility_m": None, "label": "No coords", "foggy": False}
+            continue
+        need.append((code, lat, lng))
+
+    if need:
+        try:
+            lats = ",".join(f"{x[1]:.4f}" for x in need)
+            lngs = ",".join(f"{x[2]:.4f}" for x in need)
+            r = requests.get(
+                "https://api.open-meteo.com/v1/forecast",
+                params={
+                    "latitude": lats,
+                    "longitude": lngs,
+                    "current": "temperature_2m,weather_code",
+                    "hourly": "visibility",
+                    "forecast_days": 1
+                },
+                timeout=12
+            )
+            r.raise_for_status()
+            payload = r.json()
+            items = payload if isinstance(payload, list) else [payload]
+            for (code, _, _), d in zip(need, items):
+                cur = d.get("current", {})
+                hourly = d.get("hourly", {})
+                times = hourly.get("time", [])
+                vis_list = hourly.get("visibility", [])
+                vis = vis_list[0] if vis_list else None
+                cur_hour = (cur.get("time") or "")[:13]
+                for idx, t in enumerate(times):
+                    if t.startswith(cur_hour) and idx < len(vis_list):
+                        vis = vis_list[idx]
+                        break
+                wcode = cur.get("weather_code")
+                label = WMO_LABELS.get(wcode, "Clear" if (vis is None or vis >= 1500) else "Haze")
+                foggy = (vis is not None and vis < 1000) or wcode in (45, 48)
+                data = {
+                    "temp_c": cur.get("temperature_2m"),
+                    "visibility_m": int(vis) if vis is not None else None,
+                    "label": "Dense fog" if (vis is not None and vis < 200) else label,
+                    "foggy": foggy
+                }
+                cache[code] = {"ts": now, "data": data}
+                out[code] = data
+            _write_json(WEATHER_CACHE, cache)
+        except Exception as e:
+            for code, _, _ in need:
+                out[code] = {"temp_c": None, "visibility_m": None, "label": f"Weather err", "foggy": False}
+    return out
+
 def get_road(a, b):
     if None in (a.get("lat"), a.get("lng"), b.get("lat"), b.get("lng")):
         return None
@@ -520,13 +589,16 @@ def _estimate_train_progress(live_data, entries, target_code):
     upcoming_slice = entries[anchor_idx:target_idx + 1]
     halts_with_wx = []
     fog_stops = []
+    halts_only = [e for e in upcoming_slice if e["is_halt"]]
+    for e in halts_only:
+        if e["lat"] is None or e["lng"] is None:
+            meta = get_station_meta(e["code"])
+            e["lat"] = meta.get("lat")
+            e["lng"] = meta.get("lng")
+    wx_map = get_weather_batch(halts_only[:12])
     for e in upcoming_slice:
         if e["is_halt"]:
-            if e["lat"] is None or e["lng"] is None:
-                meta = SEED_MAP.get(e["code"]) or {}
-                e["lat"] = meta.get("lat")
-                e["lng"] = meta.get("lng")
-            w = get_weather(e["code"], e["lat"], e["lng"])
+            w = wx_map.get(e["code"]) or {"temp_c": None, "visibility_m": None, "label": "Unavailable", "foggy": False}
             e["weather"] = w
             if w.get("foggy"):
                 fog_stops.append(e["name"])
