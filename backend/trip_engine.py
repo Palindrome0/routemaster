@@ -285,7 +285,7 @@ def load_static_train(num):
     return data
 
 
-def load_live_train(num, refresh=False):
+def load_live_train(num, refresh=False, train_date=None):
     num = str(num).strip()
     if not re.fullmatch(r"\d{4,5}", num):
         raise ValueError(f"Enter a valid 4 or 5-digit train number (got {num}).")
@@ -301,7 +301,7 @@ def load_live_train(num, refresh=False):
             _write_json(path, {"_fetched_ts": now, "data": raw["data"]})
             return raw["data"]
     try:
-        data = _api_get(f"/trains/{num}/live")
+        data = _api_get(f"/trains/{num}/live", {"date": train_date} if train_date else None)
         if data and data.get("route"):
             _write_json(path, {"_fetched_ts": now, "data": data})
             return data
@@ -884,14 +884,14 @@ def _compute_transfer(leg1_arr_dt, leg2_dep_dt, p1, p2, junction_code, junc_fogg
     }
 
 
-def evaluate_journey(leg1_train, junction, destination, leg2_train=None, user_lat=None, user_lng=None, refresh=False):
+def evaluate_journey(leg1_train, junction, destination, leg2_train=None, user_lat=None, user_lng=None, refresh=False, leg1_date=None):
     j_code = (junction or "BWN").upper().strip()
     d_code = (destination or "HWH").upper().strip()
     j_meta = get_station_meta(j_code)
     d_meta = get_station_meta(d_code)
 
     now_ist = datetime.now(IST)
-    live1 = load_live_train(leg1_train, refresh=refresh)
+    live1 = load_live_train(leg1_train, refresh=refresh, train_date=leg1_date)
     ref_dt = parse_iso_ist(live1.get("lastUpdatedAt"), now_ist) or now_ist
     entries1 = _route_stops(live1, ref_dt)
     prog1 = _estimate_train_progress(live1, entries1, j_code)

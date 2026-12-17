@@ -71,7 +71,8 @@ class Handler(BaseHTTPRequestHandler):
                     leg2_train=body.get("leg2_train") or None,
                     user_lat=body.get("user_lat"),
                     user_lng=body.get("user_lng"),
-                    refresh=bool(body.get("refresh", False))
+                    refresh=bool(body.get("refresh", False)),
+                    leg1_date=body.get("leg1_date") or None
                 )
                 self._send(200, result)
             except ValueError as e:

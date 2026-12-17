@@ -140,6 +140,7 @@ function TrainPicker({ label, value, placeholder, onChange }: { label: string; v
 
 export default function App() {
   const [leg1, setLeg1] = useState('')
+  const [leg1Date, setLeg1Date] = useState('')
   const [leg2, setLeg2] = useState('')
   const [junction, setJunction] = useState<StationHit>({ code: 'BWN', name: 'Bardhaman' })
   const [dest, setDest] = useState<StationHit>({ code: 'HWH', name: 'Howrah Jn' })
@@ -193,6 +194,7 @@ export default function App() {
           leg1_train: t1,
           junction: junction.code,
           destination: dest.code,
+          leg1_date: leg1Date || null,
           leg2_train: t2 || null,
           user_lat: gps?.lat ?? null,
           user_lng: gps?.lng ?? null,
@@ -276,8 +278,18 @@ export default function App() {
         )}
 
         <section className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
             <TrainPicker label="Current train" value={leg1} placeholder="Train no. or name (e.g. 12301)" onChange={setLeg1} />
+            <div className="flex flex-col gap-1">
+              <label className="text-xs font-medium text-slate-600">Start date (optional)</label>
+              <input
+                type="date"
+                value={leg1Date}
+                onChange={e => setLeg1Date(e.target.value)}
+                title="Train start date (leave blank for latest live run)"
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-400 focus:outline-none"
+              />
+            </div>
             <StationPicker label="Change station" value={junction} onSelect={setJunction} />
             <StationPicker label="Destination" value={dest} onSelect={setDest} />
             <TrainPicker label="Connecting train (optional)" value={leg2} placeholder="Leave blank to suggest" onChange={setLeg2} />
