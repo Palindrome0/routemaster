@@ -9,7 +9,8 @@ type Stop = { code: string; name: string; platform: string; dist_from_now_km: nu
 type OptionItem = {
   serial: number; mode: 'TRAIN' | 'BUS' | 'TAXI'; title: string; subtitle: string
   time_label: string; platform: string; status: string; fare: string
-  train_number?: string; can_make: boolean
+  train_number?: string; from_code?: string; to_code?: string; dep_date?: string; can_make: boolean
+  wait_min?: number | null; ride_min?: number | null; total_min?: number | null; dep_ts?: number | null; arr_ts?: number | null; same_day?: boolean; duration_label?: string
 }
 type Journey = {
   verdict: 'STAY_ON_TRAIN' | 'BAIL_OUT_BUS' | 'IMPOSSIBLE'
@@ -154,6 +155,12 @@ export default function App() {
   const [journey, setJourney] = useState<Journey | null>(null)
   const [listening, setListening] = useState(false)
   const [voiceText, setVoiceText] = useState('')
+  const [seatClass, setSeatClass] = useState('3A')
+  const [seatQuota, setSeatQuota] = useState('GN')
+  const [seatMap, setSeatMap] = useState<Record<string, any>>({})
+  const [seatBusy, setSeatBusy] = useState<Record<string, boolean>>({})
+  const [showAllOpts, setShowAllOpts] = useState(false)
+  const [sortBy, setSortBy] = useState<'arrival' | 'departure' | 'ride'>('arrival')
 
   const useGps = () => {
     if (!navigator.geolocation) {
@@ -170,6 +177,24 @@ export default function App() {
     )
   }
 
+  const seatKey = (o: OptionItem) => `${o.train_number}_${o.from_code}_${o.to_code}_${o.dep_date}_${seatClass}_${seatQuota}`
+  const checkSeats = async (o: OptionItem) => {
+    const k = seatKey(o)
+    setSeatBusy(m => ({ ...m, [k]: true }))
+    try {
+      const qs = new URLSearchParams({
+        train: o.train_number || '', from: o.from_code || '', to: o.to_code || '',
+        date: o.dep_date || '', class: seatClass, quota: seatQuota, fare: '1'
+      })
+      const r = await fetch(`${API}/seat-availability?${qs}`)
+      const d = await r.json()
+      setSeatMap(m => ({ ...m, [k]: d }))
+    } catch {
+      setSeatMap(m => ({ ...m, [k]: { ok: false, error: 'Seat check failed', fallback_url: 'https://www.irctc.co.in' } }))
+    } finally {
+      setSeatBusy(m => ({ ...m, [k]: false }))
+    }
+  }
   const checkPnr = async () => {
     const r = await fetch(`${API}/pnr?pnr=${encodeURIComponent(pnr.trim())}`)
     const d = await r.json()
@@ -400,17 +425,53 @@ export default function App() {
             </section>
 
             <section className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900">Available options</h3>
-                  <p className="text-xs text-slate-500">Trains from {junction.name} plus estimated bus and taxi fares</p>
+                  <p className="text-xs text-slate-500">Trains from {junction.name}, nearby earlier hubs, and short road backups</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <select value={sortBy} onChange={e => setSortBy(e.target.value as 'arrival' | 'departure' | 'ride')} className="h-8 px-2 border border-slate-300 rounded-lg bg-white text-slate-700">
+                    <option value="arrival">Sort: Fastest arrival</option>
+                    <option value="departure">Sort: Soonest departure</option>
+                    <option value="ride">Sort: Shortest ride</option>
+                  </select>
+                  <select value={seatClass} onChange={e => setSeatClass(e.target.value)} className="h-8 px-2 border border-slate-300 rounded-lg bg-white">
+                    {['SL', '3E', '3A', '2A', '1A', 'CC', '2S'].map(c => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                  <select value={seatQuota} onChange={e => setSeatQuota(e.target.value)} className="h-8 px-2 border border-slate-300 rounded-lg bg-white">
+                    <option value="GN">General (GN)</option>
+                    <option value="TQ">Tatkal (TQ)</option>
+                  </select>
                 </div>
               </div>
               <div className="divide-y divide-slate-100">
                 {journey.options.length === 0 && (
                   <div className="px-5 py-4 text-sm text-slate-500">No upcoming connections found right now.</div>
                 )}
-                {journey.options.map(opt => (
+                {(() => {
+                  const sorted = [...journey.options].sort((a, b) => {
+                    const aStay = a.platform === 'Stay onboard' ? 0 : 1
+                    const bStay = b.platform === 'Stay onboard' ? 0 : 1
+                    if (aStay !== bStay) return aStay - bStay
+                    if (a.can_make !== b.can_make) return a.can_make ? -1 : 1
+                    if (sortBy === 'departure') return (a.dep_ts ?? 9e12) - (b.dep_ts ?? 9e12)
+                    if (sortBy === 'ride') {
+                      const aToday = a.same_day !== false
+                      const bToday = b.same_day !== false
+                      if (aToday !== bToday) {
+                        const aArr = a.arr_ts ?? 9e12
+                        const bArr = b.arr_ts ?? 9e12
+                        if (aArr !== bArr) return aArr - bArr
+                        return aToday ? -1 : 1
+                      }
+                      const rDiff = (a.ride_min ?? 9e9) - (b.ride_min ?? 9e9)
+                      if (rDiff !== 0) return rDiff
+                      return (a.arr_ts ?? 9e12) - (b.arr_ts ?? 9e12)
+                    }
+                    return (a.total_min ?? 9e9) - (b.total_min ?? 9e9)
+                  })
+                  return (showAllOpts ? sorted : sorted.slice(0, 3)).map(opt => (
                   <div key={opt.serial} className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-start gap-3">
                       <span className="text-xs font-semibold text-slate-500 tabular-nums w-5 pt-0.5">{opt.serial}.</span>
@@ -422,6 +483,9 @@ export default function App() {
                           <span className="text-sm font-medium text-slate-900">{opt.title}</span>
                         </div>
                         <div className="text-xs text-slate-500 mt-0.5">{opt.subtitle}</div>
+                        {opt.duration_label && (
+                          <div className="text-[11px] font-medium text-slate-600 mt-1">{opt.duration_label}</div>
+                        )}
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-4 text-right">
@@ -432,15 +496,45 @@ export default function App() {
                       <span className={`text-xs font-medium px-2 py-0.5 rounded-full border ${opt.can_make ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
                         {opt.status}
                       </span>
-                      {opt.mode === 'TRAIN' && opt.train_number && (
+                      {opt.mode === 'TRAIN' && opt.train_number && opt.from_code && opt.to_code && opt.dep_date && (() => {
+                        const k = seatKey(opt)
+                        const sr = seatMap[k]
+                        return (
+                          <div className="flex items-center gap-2">
+                            <button onClick={() => checkSeats(opt)} disabled={seatBusy[k]} className="text-xs font-medium px-2.5 py-1 rounded border border-slate-300 hover:bg-slate-50 disabled:opacity-50">
+                              {seatBusy[k] ? 'Checking...' : 'Check seats'}
+                            </button>
+                            {sr && (sr.ok ? (
+                              <span className="text-xs font-medium text-emerald-700">{sr.status_label}{sr.fare_inr ? ` · ₹${sr.fare_inr}` : ''}</span>
+                            ) : (
+                              <a href={sr.fallback_url || 'https://www.irctc.co.in'} target="_blank" rel="noreferrer" className="text-xs text-amber-700 underline" title={sr.error}>
+                                Check IRCTC
+                              </a>
+                            ))}
+                          </div>
+                        )
+                      })()}
+                      {opt.mode === 'TRAIN' && opt.train_number && opt.train_number !== journey.leg1.number && (!opt.from_code || opt.from_code === junction.code) && (
                         <button onClick={() => runCheck(opt.train_number)} className="text-xs font-medium text-[#2563EB] hover:underline">
                           Compare
                         </button>
                       )}
                     </div>
                   </div>
-                ))}
+                ))
+                })()}
               </div>
+              {journey.options.length > 3 && (
+                <div className="px-5 py-2.5 border-t border-slate-100 bg-slate-50/50 text-center">
+                  <button
+                    type="button"
+                    onClick={() => setShowAllOpts(v => !v)}
+                    className="text-xs font-medium text-[#2563EB] hover:underline"
+                  >
+                    {showAllOpts ? 'Show top 3 only' : `Show all ${journey.options.length} options`}
+                  </button>
+                </div>
+              )}
             </section>
 
             <section className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
