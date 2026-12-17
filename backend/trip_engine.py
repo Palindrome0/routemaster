@@ -780,6 +780,86 @@ def _parse_board_trains(board_data, junction_code, target_code, exclude_num, aft
     return out
 
 
+
+BETWEEN_CACHE = os.path.join(CACHE_DIR, "between")
+
+def connection_probability(eta_dt, dep_dt, req_transfer_min, fog_count, staleness_min, is_live_1, is_live_2, dist_left_km=None):
+    mu = (dep_dt - eta_dt).total_seconds() / 60.0 - req_transfer_min
+    d_km = float(dist_left_km) if dist_left_km is not None else 120.0
+    sigma1 = 3.0 + (0.04 * min(d_km, 800.0)) + (fog_count * 4.5) + (staleness_min * 0.35)
+    if not is_live_1:
+        sigma1 += 8.0
+    sigma2 = 4.0 + (2.5 * fog_count) + (0.0 if is_live_2 else 8.0)
+    sigma = max(4.0, math.sqrt(sigma1 * sigma1 + sigma2 * sigma2))
+    z = mu / (sigma * math.sqrt(2.0))
+    prob = 0.5 * (1.0 + math.erf(z))
+    return max(0, min(100, round(prob * 100))), round(sigma, 1)
+
+
+def fetch_trains_between(junction_code, target_code, exclude_num, after_dt, ref_dt, refresh=False):
+    cache_path = os.path.join(BETWEEN_CACHE, f"{junction_code}_{target_code}.json")
+    now = int(time.time())
+    data = None
+    if not refresh and os.path.exists(cache_path):
+        saved = _read_json(cache_path, {})
+        if now - saved.get("_fetched_ts", 0) < 120 and saved.get("data") is not None:
+            data = saved["data"]
+    if data is None:
+        data = _api_get(f"/trains/between/{junction_code}/{target_code}", {"live": "true", "byCity": "true"})
+        if data is not None:
+            _write_json(cache_path, {"_fetched_ts": now, "data": data})
+    if not data:
+        return []
+    raw_list = data if isinstance(data, list) else (data.get("trains") or data.get("results") or data.get("data") or [])
+    out = []
+    for item in raw_list:
+        tr = item.get("train") if isinstance(item.get("train"), dict) else item
+        stop = item.get("fromStop") or item.get("sourceStop") or item.get("stop") or {}
+        live = item.get("live") if isinstance(item.get("live"), dict) else {}
+        num = str(tr.get("number") or tr.get("trainNumber") or item.get("trainNumber") or "").strip()
+        if not num or num == str(exclude_num):
+            continue
+        name = tr.get("name") or tr.get("trainName") or item.get("trainName") or f"Train {num}"
+        dest_obj = tr.get("destination") or item.get("destination") or {}
+        if isinstance(dest_obj, dict):
+            dest_code = (dest_obj.get("code") or target_code).upper()
+            dest_name = dest_obj.get("name") or TERMINAL_NAMES.get(dest_code, dest_code)
+        else:
+            dest_code = str(dest_obj or target_code).upper()
+            dest_name = TERMINAL_NAMES.get(dest_code, dest_code)
+        dep_raw = (
+            live.get("expectedDepartureTime")
+            or stop.get("expectedDeparture")
+            or stop.get("departure")
+            or item.get("expectedDeparture")
+            or item.get("departure")
+            or item.get("departureTime")
+        )
+        dep_dt = parse_iso_ist(dep_raw, ref_dt)
+        if not dep_dt:
+            continue
+        while after_dt and dep_dt < after_dt - timedelta(hours=4):
+            dep_dt += timedelta(days=1)
+        if after_dt and dep_dt < after_dt - timedelta(minutes=2):
+            continue
+        plat = norm_platform(live.get("expectedPlatform") or live.get("platform") or stop.get("platform") or item.get("platform"))
+        delay = int(live.get("delayMinutes") or item.get("delayMinutes") or 0)
+        is_live = bool(live and str(live.get("type") or "").lower() not in ("", "scheduled"))
+        out.append({
+            "number": num,
+            "name": name,
+            "dest_code": dest_code,
+            "dest_name": dest_name,
+            "dep_dt": dep_dt,
+            "dep_fmt": fmt_dt(dep_dt),
+            "platform": plat or "TBD",
+            "delay_min": delay,
+            "is_live": is_live,
+            "match_kind": "verified_stop"
+        })
+    out.sort(key=lambda x: x["dep_dt"])
+    return out
+
 def _compute_transfer(leg1_arr_dt, leg2_dep_dt, p1, p2, junction_code, junc_foggy):
     np1 = norm_platform(p1)
     np2 = norm_platform(p2)
@@ -839,10 +919,15 @@ def evaluate_journey(leg1_train, junction, destination, leg2_train=None, user_la
     board = {}
     board_trains = []
     try:
-        board = load_station_board(j_code, refresh=refresh)
-        board_trains = _parse_board_trains(board, j_code, d_code, leg1_train, j_halt1["eta_dt"] - timedelta(minutes=2), now_ist)
+        board_trains = fetch_trains_between(j_code, d_code, leg1_train, j_halt1["eta_dt"] - timedelta(minutes=2), now_ist, refresh=refresh)
     except Exception:
         board_trains = []
+    if not board_trains:
+        try:
+            board = load_station_board(j_code, refresh=refresh)
+            board_trains = _parse_board_trains(board, j_code, d_code, leg1_train, j_halt1["eta_dt"] - timedelta(minutes=2), now_ist)
+        except Exception:
+            board_trains = []
 
     selected_leg2 = None
     leg2_info = None
@@ -906,11 +991,19 @@ def evaluate_journey(leg1_train, junction, destination, leg2_train=None, user_la
     transfer = None
     if selected_leg2:
         t_calc = _compute_transfer(j_halt1["eta_dt"], selected_leg2["dep_dt"], j_halt1["platform"], selected_leg2["platform"], j_code, j_foggy)
+        catch_prob, spread_min = connection_probability(
+            j_halt1["eta_dt"], selected_leg2["dep_dt"], t_calc["required_transfer_min"],
+            len(prog1["fog_stops"]), prog1["staleness_min"],
+            bool(live1.get("isLive", False)), bool(selected_leg2.get("is_live", False)),
+            cur_dist_left
+        )
         transfer = {
             "station": j_code, "station_name": j_meta["name"],
             "leg1_arr_fmt": j_halt1["eta_fmt"],
             "leg1_window": f"{prog1['eta_low_fmt']}–{prog1['eta_high_fmt']}",
             "leg2_dep_fmt": selected_leg2["dep_fmt"],
+            "catch_prob_pct": catch_prob,
+            "spread_min": spread_min,
             **t_calc
         }
 
@@ -939,8 +1032,10 @@ def evaluate_journey(leg1_train, junction, destination, leg2_train=None, user_la
         })
 
     best_bailout = None
-    if bailout_options:
-        best_bailout = max(bailout_options, key=lambda x: max(x["bus_beats_rail_min"], x["taxi_beats_rail_min"]))
+    comfortable = [b for b in bailout_options if b["distance_km"] <= 120 and b["taxi_min"] <= 150]
+    pool = comfortable if comfortable else []
+    if pool:
+        best_bailout = max(pool, key=lambda x: max(x["bus_beats_rail_min"], x["taxi_beats_rail_min"]))
 
     origin_for_direct = prog1["upcoming_halts"][0] if prog1["upcoming_halts"] else j_meta
     if gps_info and user_lat is not None and user_lng is not None and not live1.get("isLive"):

@@ -23,7 +23,7 @@ type Journey = {
   transfer: {
     station: string; station_name: string; leg1_arr_fmt: string; leg1_window: string; leg2_dep_fmt: string
     arr_platform: string; dep_platform: string; same_platform: boolean; platforms_known: boolean
-    required_transfer_min: number; raw_buffer_min: number; rail_margin_min: number
+    required_transfer_min: number; raw_buffer_min: number; rail_margin_min: number; catch_prob_pct?: number; spread_min?: number
   } | null
   best_bailout: { station_name: string; bus_arr_fmt: string; taxi_arr_fmt: string; fares: { bus_label: string; taxi_label: string } } | null
   direct_road: { from_name: string; to_name: string; distance_km: number; bus_min: number; taxi_min: number; fares: { bus_label: string; taxi_label: string } } | null
@@ -355,9 +355,7 @@ export default function App() {
                 </div>
                 <div className="mt-1 text-xs text-slate-600">
                   {journey.transfer
-                    ? journey.transfer.same_platform
-                      ? 'Same platform · 1 min buffer'
-                      : `${journey.transfer.required_transfer_min} min transfer buffer`
+                    ? `${journey.transfer.catch_prob_pct !== undefined ? `${journey.transfer.catch_prob_pct}% catch chance · ` : ''}${journey.transfer.same_platform ? 'Same platform' : `${journey.transfer.required_transfer_min}m buffer`}`
                     : 'Pick a connecting train'}
                 </div>
               </div>
