@@ -1,0 +1,1079 @@
+from datetime import datetime, timedelta, timezone
+import json
+import math
+import os
+import re
+import time
+import requests
+from dotenv import load_dotenv
+
+load_dotenv(".env")
+API_KEY = os.getenv("RAILRADAR_API_KEY")
+HEADERS = {"Authorization": f"Bearer {API_KEY}"} if API_KEY else {}
+BASE = "https://api.railradar.in/v1"
+IST = timezone(timedelta(hours=5, minutes=30))
+
+CACHE_DIR = "data/raw/cache"
+TRAIN_CACHE = os.path.join(CACHE_DIR, "trains")
+LIVE_CACHE = os.path.join(CACHE_DIR, "live")
+BOARD_CACHE = os.path.join(CACHE_DIR, "boards")
+WEATHER_CACHE = os.path.join(CACHE_DIR, "weather.json")
+ROAD_CACHE = os.path.join(CACHE_DIR, "roads.json")
+STATION_SEARCH_CACHE = os.path.join(CACHE_DIR, "station_search.json")
+TRAIN_SEARCH_CACHE = os.path.join(CACHE_DIR, "train_search.json")
+CORRIDOR_PATH = "data/raw/corridor.json"
+
+SEED_STATIONS = [
+    {"code": "ASN", "name": "Asansol Jn", "lat": 23.69132, "lng": 86.97534},
+    {"code": "RNG", "name": "Raniganj", "lat": 23.6199, "lng": 87.1204},
+    {"code": "UDL", "name": "Andal Jn", "lat": 23.5724, "lng": 87.1856},
+    {"code": "DGR", "name": "Durgapur", "lat": 23.4958, "lng": 87.3198},
+    {"code": "PAN", "name": "Panagarh", "lat": 23.4455, "lng": 87.4342},
+    {"code": "MNAE", "name": "Mankar", "lat": 23.4282, "lng": 87.5608},
+    {"code": "BWN", "name": "Bardhaman", "lat": 23.24976, "lng": 87.87004},
+    {"code": "SKG", "name": "Shaktigarh", "lat": 23.1972, "lng": 87.9718},
+    {"code": "MYM", "name": "Memari", "lat": 23.1757, "lng": 88.0972},
+    {"code": "BDC", "name": "Bandel Jn", "lat": 22.9225, "lng": 88.3788},
+    {"code": "SRP", "name": "Serampore", "lat": 22.7556, "lng": 88.3471},
+    {"code": "HWH", "name": "Howrah Jn", "lat": 22.58382, "lng": 88.34221},
+    {"code": "SDAH", "name": "Sealdah", "lat": 22.5675, "lng": 88.3708},
+    {"code": "KOAA", "name": "Kolkata", "lat": 22.6012, "lng": 88.3849},
+    {"code": "SHM", "name": "Shalimar", "lat": 22.5567, "lng": 88.3186},
+    {"code": "GAYA", "name": "Gaya Jn", "lat": 24.8035, "lng": 84.9994},
+    {"code": "DDU", "name": "Pt. Deen Dayal Upadhyaya Jn", "lat": 25.2768, "lng": 83.1197},
+    {"code": "PRYJ", "name": "Prayagraj Jn", "lat": 25.4461, "lng": 81.8299},
+    {"code": "CNB", "name": "Kanpur Central", "lat": 26.4539, "lng": 80.3510},
+    {"code": "NDLS", "name": "New Delhi", "lat": 28.6429, "lng": 77.2191}
+]
+SEED_MAP = {s["code"]: s for s in SEED_STATIONS}
+ER_MAIN_LINE = ["NDLS", "CNB", "PRYJ", "DDU", "GAYA", "ASN", "RNG", "UDL", "DGR", "PAN", "MNAE", "BWN", "SKG", "MYM", "BDC", "SRP", "HWH"]
+KOLKATA_TERMINALS = {"HWH", "SDAH", "KOAA", "SHM"}
+DELHI_TERMINALS = {"NDLS", "ANVT", "NZM", "DLI", "DEC"}
+TERMINAL_NAMES = {
+    "HWH": "Howrah Jn", "SDAH": "Sealdah", "KOAA": "Kolkata", "SHM": "Shalimar",
+    "SRC": "Santragachi", "NDLS": "New Delhi", "ANVT": "Anand Vihar Terminal",
+    "NZM": "Hazrat Nizamuddin", "DLI": "Old Delhi Jn", "DEC": "Delhi Cantt"
+}
+
+STATION_TRANSFER_MIN = {
+    "HWH": 14, "SDAH": 14, "ASN": 10, "BWN": 10, "DGR": 8,
+    "RNG": 7, "UDL": 8, "PAN": 7, "MNAE": 7, "SKG": 7,
+    "MYM": 7, "BDC": 10, "SRP": 8, "NDLS": 15, "CNB": 12,
+    "PRYJ": 12, "DDU": 12, "GAYA": 10
+}
+
+BUS_STAND_WALK_MIN = {
+    "HWH": 12, "ASN": 10, "BWN": 10, "DGR": 10,
+    "RNG": 8, "UDL": 10, "PAN": 8, "BDC": 10, "SRP": 8
+}
+
+WMO_LABELS = {
+    0: "Clear", 1: "Mostly clear", 2: "Partly cloudy", 3: "Overcast",
+    45: "Fog", 48: "Rime fog", 51: "Light drizzle", 53: "Drizzle",
+    55: "Dense drizzle", 61: "Light rain", 63: "Rain", 65: "Heavy rain",
+    80: "Showers", 81: "Rain showers", 82: "Heavy showers", 95: "Thunderstorm"
+}
+
+
+def _read_json(path, default):
+    if os.path.exists(path):
+        with open(path) as f:
+            return json.load(f)
+    return default
+
+
+def _write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(data, f)
+
+
+def norm_platform(p):
+    if p is None:
+        return ""
+    s = str(p).strip().upper()
+    s = re.sub(r"^(PF|PLAT|PLATFORM|P)\s*\.?\s*", "", s)
+    m = re.match(r"^0*(\d+[A-Z]?)$", s)
+    return m.group(1) if m else ("" if s in ("TBD", "NA", "NONE", "-") else s)
+
+
+def parse_iso_ist(val, ref_dt=None):
+    if not val:
+        return None
+    if isinstance(val, datetime):
+        return val.astimezone(IST) if val.tzinfo else val.replace(tzinfo=IST)
+    s = str(val).strip()
+    if re.fullmatch(r"\d{1,2}:\d{2}", s):
+        h, m = map(int, s.split(":"))
+        base = ref_dt or datetime.now(IST)
+        dt = base.replace(hour=h, minute=m, second=0, microsecond=0)
+        if dt < base - timedelta(hours=6):
+            dt += timedelta(days=1)
+        return dt
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return dt.astimezone(IST) if dt.tzinfo else dt.replace(tzinfo=IST)
+    except Exception:
+        return None
+
+
+def fmt_dt(dt):
+    return dt.strftime("%H:%M") if dt else "--:--"
+
+
+def haversine_km(lat1, lng1, lat2, lng2):
+    if None in (lat1, lng1, lat2, lng2):
+        return None
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = math.radians(lat2 - lat1), math.radians(lng2 - lng1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return round(2 * r * math.asin(math.sqrt(a)), 2)
+
+
+def round_to(val, step):
+    return int(round(val / step) * step)
+
+
+def estimate_fares(dist_km):
+    d = max(1.0, float(dist_km))
+    bus_lo = max(12, round_to(d * 1.15, 5))
+    bus_hi = max(bus_lo + 10, round_to(d * 2.0, 5))
+    taxi_lo = max(120, round_to(110 + d * 14, 10))
+    taxi_hi = max(taxi_lo + 40, round_to(150 + d * 19, 10))
+    return {
+        "bus_min_inr": bus_lo,
+        "bus_max_inr": bus_hi,
+        "bus_label": f"₹{bus_lo}–₹{bus_hi}",
+        "taxi_min_inr": taxi_lo,
+        "taxi_max_inr": taxi_hi,
+        "taxi_label": f"₹{taxi_lo}–₹{taxi_hi}"
+    }
+
+
+def weather_speed_factor(w):
+    if not w:
+        return 1.0, 120.0
+    vis = w.get("visibility_m")
+    label = (w.get("label") or "").lower()
+    if vis is not None:
+        if vis < 200:
+            return 0.45, 45.0
+        if vis < 500:
+            return 0.62, 60.0
+        if vis < 1000:
+            return 0.80, 80.0
+    if "heavy" in label or "thunder" in label:
+        return 0.78, 75.0
+    if "rain" in label or "drizzle" in label or "shower" in label:
+        return 0.90, 95.0
+    return 1.0, 130.0
+
+
+def _api_get(path, params=None):
+    if not API_KEY:
+        raise ValueError("RAILRADAR_API_KEY is missing in .env")
+    r = requests.get(f"{BASE}{path}", params=params, headers=HEADERS, timeout=15)
+    if r.status_code == 404:
+        return None
+    if r.status_code == 429:
+        raise ValueError("RailRadar free-tier limit reached. Please retry in a moment.")
+    r.raise_for_status()
+    return r.json().get("data")
+
+
+def search_stations(query):
+    q = (query or "").strip()
+    if not q:
+        return SEED_STATIONS[:12]
+    ql = q.lower()
+    local_hits = [s for s in SEED_STATIONS if ql in s["name"].lower() or ql in s["code"].lower()]
+    if len(q) < 3 and local_hits:
+        return local_hits[:8]
+    cache = _read_json(STATION_SEARCH_CACHE, {})
+    if ql in cache:
+        return cache[ql]
+    if local_hits and len(local_hits) >= 3:
+        return local_hits[:8]
+    try:
+        data = _api_get("/stations/search", {"q": q}) or []
+        out = [
+            {
+                "code": d.get("code"),
+                "name": d.get("name") or d.get("code"),
+                "lat": d.get("lat"),
+                "lng": d.get("lng")
+            }
+            for d in data if d.get("code")
+        ][:10]
+        if out:
+            cache[ql] = out
+            _write_json(STATION_SEARCH_CACHE, cache)
+            return out
+    except Exception:
+        pass
+    return local_hits[:8]
+
+
+def search_trains(query):
+    q = (query or "").strip()
+    cached = list_cached_trains()
+    if not q:
+        return cached[:12]
+    ql = q.lower()
+    local_hits = [t for t in cached if ql in t["number"].lower() or ql in t["name"].lower()]
+    if len(q) < 3:
+        return local_hits[:10]
+    cache = _read_json(TRAIN_SEARCH_CACHE, {})
+    if ql in cache:
+        return cache[ql]
+    try:
+        data = _api_get("/trains/search", {"q": q}) or []
+        out = [
+            {
+                "number": str(d.get("number")),
+                "name": d.get("name") or str(d.get("number")),
+                "source_name": d.get("sourceName") or d.get("source") or "",
+                "dest_name": d.get("destName") or d.get("destination") or d.get("dest") or ""
+            }
+            for d in data if d.get("number")
+        ][:10]
+        if out:
+            cache[ql] = out
+            _write_json(TRAIN_SEARCH_CACHE, cache)
+            return out
+    except Exception:
+        pass
+    return local_hits[:10]
+
+
+def list_cached_trains():
+    out = {}
+    if os.path.exists(CORRIDOR_PATH):
+        for item in _read_json(CORRIDOR_PATH, {}).get("trains", []):
+            info = item.get("train", {})
+            if info.get("number"):
+                out[str(info["number"])] = info.get("name", str(info["number"]))
+    for folder in (TRAIN_CACHE, LIVE_CACHE):
+        if os.path.exists(folder):
+            for fname in os.listdir(folder):
+                if fname.endswith(".json"):
+                    raw = _read_json(os.path.join(folder, fname), {})
+                    data = raw.get("data", raw)
+                    info = data.get("train", {}) if isinstance(data, dict) else {}
+                    num = info.get("number") or data.get("trainNumber")
+                    name = info.get("name") or data.get("trainName") or num
+                    if num:
+                        out[str(num)] = name
+    return [{"number": k, "name": v} for k, v in sorted(out.items())]
+
+
+def load_static_train(num):
+    num = str(num).strip()
+    path = os.path.join(TRAIN_CACHE, f"{num}.json")
+    if os.path.exists(path):
+        return _read_json(path, {})
+    if os.path.exists(CORRIDOR_PATH):
+        for item in _read_json(CORRIDOR_PATH, {}).get("trains", []):
+            if str(item.get("train", {}).get("number")) == num:
+                _write_json(path, item)
+                return item
+    data = _api_get(f"/trains/{num}", {"haltsOnly": "true"})
+    if not data or not data.get("route"):
+        raise ValueError(f"Train {num} was not found.")
+    _write_json(path, data)
+    return data
+
+
+def load_live_train(num, refresh=False):
+    num = str(num).strip()
+    if not re.fullmatch(r"\d{4,5}", num):
+        raise ValueError(f"Enter a valid 4 or 5-digit train number (got {num}).")
+    path = os.path.join(LIVE_CACHE, f"{num}.json")
+    now = int(time.time())
+    if not refresh and os.path.exists(path):
+        saved = _read_json(path, {})
+        if now - saved.get("_fetched_ts", 0) < 60 and saved.get("data"):
+            return saved["data"]
+    if not refresh and num == "12301" and os.path.exists("data/raw/cache/live_12301.json"):
+        raw = _read_json("data/raw/cache/live_12301.json", {})
+        if raw.get("data") and not os.path.exists(path):
+            _write_json(path, {"_fetched_ts": now, "data": raw["data"]})
+            return raw["data"]
+    try:
+        data = _api_get(f"/trains/{num}/live")
+        if data and data.get("route"):
+            _write_json(path, {"_fetched_ts": now, "data": data})
+            return data
+    except ValueError:
+        raise
+    except Exception:
+        pass
+    static = load_static_train(num)
+    return {
+        "trainNumber": num,
+        "trainName": static["train"]["name"],
+        "isLive": False,
+        "status": "scheduled",
+        "trackingMode": "timetable",
+        "lastUpdatedAt": None,
+        "delayMinutes": 0,
+        "currentLocation": None,
+        "previousHalt": None,
+        "nextHalt": None,
+        "train": static["train"],
+        "route": static["route"]
+    }
+
+
+def load_station_board(code, refresh=False):
+    code = code.upper().strip()
+    path = os.path.join(BOARD_CACHE, f"{code}.json")
+    now = int(time.time())
+    if not refresh and os.path.exists(path):
+        saved = _read_json(path, {})
+        if now - saved.get("_fetched_ts", 0) < 120 and saved.get("data"):
+            return saved["data"]
+    data = _api_get(f"/stations/{code}/live")
+    if data:
+        _write_json(path, {"_fetched_ts": now, "data": data})
+    return data or {"station": SEED_MAP.get(code, {"code": code, "name": code}), "trains": []}
+
+
+def get_station_meta(code):
+    code = code.upper().strip()
+    if code in SEED_MAP:
+        return SEED_MAP[code]
+    for hits in _read_json(STATION_SEARCH_CACHE, {}).values():
+        for s in hits:
+            if s.get("code") == code:
+                return s
+    hits = search_stations(code)
+    for s in hits:
+        if s.get("code") == code:
+            return s
+    return {"code": code, "name": code, "lat": None, "lng": None}
+
+
+def get_weather(code, lat, lng):
+    if lat is None or lng is None:
+        return {"temp_c": None, "visibility_m": None, "label": "No coords", "foggy": False}
+    cache = _read_json(WEATHER_CACHE, {})
+    now = int(time.time())
+    hit = cache.get(code)
+    if hit and now - hit.get("ts", 0) < 900:
+        return hit["data"]
+    try:
+        r = requests.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": lat, "longitude": lng,
+                "current": "temperature_2m,weather_code",
+                "hourly": "visibility", "forecast_days": 1
+            },
+            timeout=10
+        )
+        r.raise_for_status()
+        d = r.json()
+        cur = d.get("current", {})
+        hourly = d.get("hourly", {})
+        times = hourly.get("time", [])
+        vis_list = hourly.get("visibility", [])
+        vis = vis_list[0] if vis_list else None
+        cur_hour = (cur.get("time") or "")[:13]
+        for idx, t in enumerate(times):
+            if t.startswith(cur_hour) and idx < len(vis_list):
+                vis = vis_list[idx]
+                break
+        wcode = cur.get("weather_code")
+        label = WMO_LABELS.get(wcode, "Clear" if (vis is None or vis >= 1500) else "Haze")
+        foggy = (vis is not None and vis < 1000) or wcode in (45, 48)
+        data = {
+            "temp_c": cur.get("temperature_2m"),
+            "visibility_m": int(vis) if vis is not None else None,
+            "label": "Dense fog" if (vis is not None and vis < 200) else label,
+            "foggy": foggy
+        }
+        cache[code] = {"ts": now, "data": data}
+        _write_json(WEATHER_CACHE, cache)
+        return data
+    except Exception:
+        return {"temp_c": None, "visibility_m": None, "label": "Unavailable", "foggy": False}
+
+
+def get_road(a, b):
+    if None in (a.get("lat"), a.get("lng"), b.get("lat"), b.get("lng")):
+        return None
+    cache = _read_json(ROAD_CACHE, {})
+    key = f"{a['code']}_{b['code']}"
+    if a["code"] != "GPS" and b["code"] != "GPS" and key in cache:
+        return cache[key]
+    try:
+        url = f"https://router.project-osrm.org/route/v1/driving/{a['lng']},{a['lat']};{b['lng']},{b['lat']}"
+        r = requests.get(url, params={"overview": "false"}, timeout=10)
+        r.raise_for_status()
+        route = r.json()["routes"][0]
+        car_min = max(1, round(route["duration"] / 60))
+        dist_km = round(route["distance"] / 1000, 1)
+        val = {
+            "from": a["code"], "from_name": a["name"],
+            "to": b["code"], "to_name": b["name"],
+            "distance_km": dist_km,
+            "car_min": car_min,
+            "bus_min": math.ceil(car_min * 1.25),
+            "taxi_min": math.ceil(car_min * 1.05),
+            "fares": estimate_fares(dist_km)
+        }
+        if a["code"] != "GPS" and b["code"] != "GPS":
+            cache[key] = val
+            _write_json(ROAD_CACHE, cache)
+        return val
+    except Exception:
+        d = haversine_km(a["lat"], a["lng"], b["lat"], b["lng"])
+        if d is None:
+            return None
+        road_d = round(d * 1.22, 1)
+        car_min = max(5, round(road_d / 38 * 60))
+        return {
+            "from": a["code"], "from_name": a["name"],
+            "to": b["code"], "to_name": b["name"],
+            "distance_km": road_d,
+            "car_min": car_min,
+            "bus_min": math.ceil(car_min * 1.25),
+            "taxi_min": math.ceil(car_min * 1.05),
+            "fares": estimate_fares(road_d)
+        }
+
+
+def _norm_entry(e, ref_dt):
+    st_obj = e.get("station") if isinstance(e.get("station"), dict) else {}
+    code = e.get("stationCode") or st_obj.get("code") or ""
+    name = e.get("stationName") or st_obj.get("name") or SEED_MAP.get(code, {}).get("name", code)
+    lat = e.get("lat") or st_obj.get("lat") or SEED_MAP.get(code, {}).get("lat")
+    lng = e.get("lng") or st_obj.get("lng") or SEED_MAP.get(code, {}).get("lng")
+    sched_arr = parse_iso_ist(e.get("scheduledArrival") or e.get("arrival"), ref_dt)
+    sched_dep = parse_iso_ist(e.get("scheduledDeparture") or e.get("departure"), ref_dt)
+    rep_arr = parse_iso_ist(e.get("expectedArrival") or e.get("estimatedArrival") or e.get("actualArrival"), ref_dt)
+    rep_dep = parse_iso_ist(e.get("expectedDeparture") or e.get("estimatedDeparture") or e.get("actualDeparture"), ref_dt)
+    return {
+        "seq": int(e.get("sequence") or 0),
+        "code": code,
+        "name": name,
+        "lat": lat,
+        "lng": lng,
+        "is_halt": bool(e.get("isHalt", True)),
+        "status": e.get("status") or "",
+        "distance": float(e.get("distance") or 0),
+        "speed_next": e.get("speedToNextStationKmph"),
+        "halt_min": float(e.get("haltMinutes") or 2),
+        "platform": norm_platform(e.get("platform") or e.get("expectedPlatform")),
+        "sched_arr": sched_arr,
+        "sched_dep": sched_dep,
+        "rep_arr": rep_arr,
+        "rep_dep": rep_dep,
+        "delay_min": e.get("arrivalDelay") if e.get("arrivalDelay") is not None else e.get("delayMinutes")
+    }
+
+
+def _route_stops(live_data, ref_dt):
+    return [_norm_entry(e, ref_dt) for e in live_data.get("route", [])]
+
+
+def _estimate_train_progress(live_data, entries, target_code):
+    now_ist = datetime.now(IST)
+    last_dt = parse_iso_ist(live_data.get("lastUpdatedAt"), now_ist) or now_ist
+    staleness_min = max(0, round((now_ist - last_dt).total_seconds() / 60)) if live_data.get("isLive") else 0
+    delay_min = int(live_data.get("delayMinutes") or 0)
+    cur = live_data.get("currentLocation") or {}
+    cur_seq = int(cur.get("sequence") or 0)
+    cur_dist = cur.get("distanceFromOriginKm")
+    if cur_dist is None and cur_seq:
+        match = next((e for e in entries if e["seq"] == cur_seq), None)
+        cur_dist = match["distance"] if match else 0.0
+    cur_dist = float(cur_dist or 0.0)
+
+    target_idx = next((i for i, e in enumerate(entries) if e["code"] == target_code), None)
+    if target_idx is None:
+        return None
+
+    anchor_idx = 0
+    if live_data.get("isLive") and cur_seq:
+        for i, e in enumerate(entries):
+            if e["seq"] <= cur_seq:
+                anchor_idx = i
+            else:
+                break
+
+    already_passed = live_data.get("isLive") and anchor_idx > target_idx
+    if already_passed:
+        return {
+            "already_passed": True,
+            "last_dt": last_dt,
+            "staleness_min": staleness_min,
+            "delay_min": delay_min,
+            "cur_dist": cur_dist,
+            "target": entries[target_idx],
+            "upcoming_halts": [],
+            "anchor": entries[anchor_idx]
+        }
+
+    upcoming_slice = entries[anchor_idx:target_idx + 1]
+    halts_with_wx = []
+    fog_stops = []
+    for e in upcoming_slice:
+        if e["is_halt"]:
+            if e["lat"] is None or e["lng"] is None:
+                meta = SEED_MAP.get(e["code"]) or {}
+                e["lat"] = meta.get("lat")
+                e["lng"] = meta.get("lng")
+            w = get_weather(e["code"], e["lat"], e["lng"])
+            e["weather"] = w
+            if w.get("foggy"):
+                fog_stops.append(e["name"])
+        else:
+            e["weather"] = None
+
+    anchor_wx = next((e["weather"] for e in upcoming_slice if e.get("weather")), None)
+    elapsed_min = 0.0
+    prev_dist = max(cur_dist, entries[anchor_idx]["distance"]) if live_data.get("isLive") else entries[anchor_idx]["distance"]
+    base_time = last_dt if live_data.get("isLive") else (entries[anchor_idx]["sched_dep"] or entries[anchor_idx]["sched_arr"] or now_ist)
+
+    for i in range(anchor_idx, target_idx + 1):
+        e = entries[i]
+        if i > anchor_idx:
+            seg_km = max(0.0, e["distance"] - prev_dist)
+            prev = entries[i - 1]
+            speed = prev.get("speed_next")
+            if not speed or speed < 15:
+                if prev["sched_dep"] and (e["sched_arr"] or e["sched_dep"]):
+                    t1 = prev["sched_dep"]
+                    t2 = e["sched_arr"] or e["sched_dep"]
+                    mins = max(1.0, (t2 - t1).total_seconds() / 60)
+                    speed = (max(0.1, e["distance"] - prev["distance"]) / mins) * 60
+                else:
+                    speed = 55.0
+            speed = max(15.0, min(135.0, float(speed)))
+            wx = e.get("weather") or prev.get("weather") or anchor_wx
+            factor, cap = weather_speed_factor(wx)
+            eff_speed = max(12.0, min(cap, speed * factor))
+            elapsed_min += (seg_km / eff_speed) * 60.0
+            prev_dist = max(prev_dist, e["distance"])
+        physics_arr = base_time + timedelta(minutes=elapsed_min)
+        if e["is_halt"]:
+            if e["rep_arr"]:
+                reported_arr = e["rep_arr"]
+            elif e["sched_arr"]:
+                reported_arr = e["sched_arr"] + timedelta(minutes=delay_min if live_data.get("isLive") else 0)
+            else:
+                reported_arr = e["sched_dep"] + timedelta(minutes=delay_min if live_data.get("isLive") else 0) if e["sched_dep"] else physics_arr
+
+            if live_data.get("isLive") and reported_arr:
+                blended = physics_arr if physics_arr > reported_arr + timedelta(minutes=10) else (
+                    physics_arr + timedelta(minutes=((reported_arr - physics_arr).total_seconds() / 60) * 0.45)
+                )
+            else:
+                blended = physics_arr
+
+            if i < target_idx and i > anchor_idx:
+                elapsed_min += e["halt_min"]
+            physics_dep = base_time + timedelta(minutes=elapsed_min)
+            dist_left = max(0.0, round(e["distance"] - prev_dist, 1)) if i == anchor_idx else max(0.0, round(e["distance"] - (cur_dist if live_data.get("isLive") else entries[anchor_idx]["distance"]), 1))
+            halts_with_wx.append({
+                "code": e["code"],
+                "name": e["name"],
+                "lat": e["lat"],
+                "lng": e["lng"],
+                "platform": e["platform"] or "TBD",
+                "distance_km": round(e["distance"], 1),
+                "dist_from_now_km": dist_left,
+                "sched_arr_fmt": fmt_dt(e["sched_arr"] or e["sched_dep"]),
+                "physics_eta": physics_arr,
+                "reported_eta": reported_arr,
+                "eta_dt": blended,
+                "eta_fmt": fmt_dt(blended),
+                "dep_dt": physics_dep if i < target_idx else blended,
+                "dep_fmt": fmt_dt(physics_dep if i < target_idx else blended),
+                "weather": e["weather"] or {"temp_c": None, "visibility_m": None, "label": "Unknown", "foggy": False}
+            })
+
+    target_halt = halts_with_wx[-1] if halts_with_wx else None
+    uncert = max(2, round(staleness_min * 0.4 + (7 if fog_stops else 2))) if live_data.get("isLive") else 4
+    low_dt = target_halt["eta_dt"] - timedelta(minutes=max(1, uncert // 2)) if target_halt else None
+    high_dt = target_halt["eta_dt"] + timedelta(minutes=uncert) if target_halt else None
+
+    return {
+        "already_passed": False,
+        "last_dt": last_dt,
+        "staleness_min": staleness_min,
+        "delay_min": delay_min,
+        "cur_dist": cur_dist,
+        "target": target_halt,
+        "upcoming_halts": halts_with_wx,
+        "fog_stops": sorted(set(fog_stops)),
+        "uncertainty_min": uncert,
+        "eta_low_fmt": fmt_dt(low_dt),
+        "eta_high_fmt": fmt_dt(high_dt),
+        "anchor": entries[anchor_idx]
+    }
+
+
+def _corridor_serves(junction_code, target_code, dest_code):
+    if not dest_code:
+        return "unknown"
+    if dest_code == target_code:
+        return "direct_dest"
+    if dest_code in KOLKATA_TERMINALS and target_code in KOLKATA_TERMINALS:
+        return "nearby_terminal"
+    if dest_code in DELHI_TERMINALS and target_code in DELHI_TERMINALS:
+        return "nearby_terminal"
+    if junction_code in ER_MAIN_LINE and target_code in ER_MAIN_LINE:
+        ji = ER_MAIN_LINE.index(junction_code)
+        ti = ER_MAIN_LINE.index(target_code)
+        if ti > ji and dest_code in KOLKATA_TERMINALS:
+            return "likely_via"
+        if ti < ji and dest_code in DELHI_TERMINALS:
+            return "likely_via"
+        if dest_code in ER_MAIN_LINE:
+            di = ER_MAIN_LINE.index(dest_code)
+            if ji < ti <= di or di <= ti < ji:
+                return "likely_via"
+    return "unverified"
+
+
+def _parse_board_trains(board_data, junction_code, target_code, exclude_num, after_dt, ref_dt):
+    trains = board_data.get("trains") or []
+    out = []
+    for item in trains:
+        tr = item.get("train") if isinstance(item.get("train"), dict) else {}
+        stop = item.get("stop") if isinstance(item.get("stop"), dict) else {}
+        live = item.get("live") if isinstance(item.get("live"), dict) else {}
+        if stop.get("isHalt") is False:
+            continue
+        live_type = str(live.get("type") or "").lower()
+        if live_type in ("cancelled", "departed"):
+            continue
+        num = str(tr.get("number") or item.get("trainNumber") or item.get("number") or "").strip()
+        if not num or num == str(exclude_num):
+            continue
+        name = tr.get("name") or item.get("trainName") or item.get("name") or f"Train {num}"
+        dest_obj = tr.get("destination") or item.get("destination") or item.get("to") or ""
+        if isinstance(dest_obj, dict):
+            dest_code = (dest_obj.get("code") or "").upper()
+            dest_name = dest_obj.get("name") or TERMINAL_NAMES.get(dest_code) or SEED_MAP.get(dest_code, {}).get("name", dest_code)
+        else:
+            dest_code = str(dest_obj).upper()
+            dest_name = TERMINAL_NAMES.get(dest_code) or SEED_MAP.get(dest_code, {}).get("name", dest_code)
+        dep_raw = (
+            live.get("expectedDepartureTime")
+            or live.get("expectedArrivalTime")
+            or stop.get("departure")
+            or stop.get("arrival")
+            or item.get("expectedDeparture")
+            or item.get("scheduledDeparture")
+        )
+        dep_dt = parse_iso_ist(dep_raw, ref_dt)
+        if not dep_dt:
+            continue
+        if after_dt and dep_dt < after_dt - timedelta(minutes=2):
+            continue
+        plat = norm_platform(live.get("expectedPlatform") or live.get("platform") or stop.get("platform") or item.get("platform"))
+        delay = int(live.get("delayMinutes") or item.get("delayMinutes") or 0)
+        cached_match = None
+        for folder in (LIVE_CACHE, TRAIN_CACHE):
+            cp = os.path.join(folder, f"{num}.json")
+            if os.path.exists(cp):
+                raw = _read_json(cp, {})
+                d = raw.get("data", raw)
+                route = d.get("route") or []
+                codes = [((r.get("stationCode") or (r.get("station") or {}).get("code") or "").upper()) for r in route]
+                if junction_code in codes and target_code in codes and codes.index(junction_code) < codes.index(target_code):
+                    cached_match = "verified_stop"
+                    break
+        match_kind = cached_match or _corridor_serves(junction_code, target_code, dest_code)
+        if match_kind == "unverified":
+            continue
+        out.append({
+            "number": num,
+            "name": name,
+            "dest_code": dest_code,
+            "dest_name": dest_name,
+            "dep_dt": dep_dt,
+            "dep_fmt": fmt_dt(dep_dt),
+            "platform": plat or "TBD",
+            "delay_min": delay,
+            "is_live": bool(live and live_type not in ("", "scheduled")),
+            "match_kind": match_kind
+        })
+    out.sort(key=lambda x: x["dep_dt"])
+    return out
+
+
+def _compute_transfer(leg1_arr_dt, leg2_dep_dt, p1, p2, junction_code, junc_foggy):
+    np1 = norm_platform(p1)
+    np2 = norm_platform(p2)
+    both_known = bool(np1 and np2)
+    same_platform = both_known and (np1 == np2)
+    if same_platform:
+        required_min = 1
+    elif both_known:
+        required_min = STATION_TRANSFER_MIN.get(junction_code, 10) + (2 if junc_foggy else 0)
+    else:
+        required_min = max(6, STATION_TRANSFER_MIN.get(junction_code, 10) - 2)
+    raw_gap = round((leg2_dep_dt - leg1_arr_dt).total_seconds() / 60)
+    margin = raw_gap - required_min
+    return {
+        "arr_platform": np1 or "TBD",
+        "dep_platform": np2 or "TBD",
+        "same_platform": same_platform,
+        "platforms_known": both_known,
+        "required_transfer_min": required_min,
+        "raw_buffer_min": raw_gap,
+        "rail_margin_min": margin
+    }
+
+
+def evaluate_journey(leg1_train, junction, destination, leg2_train=None, user_lat=None, user_lng=None, refresh=False):
+    j_code = (junction or "BWN").upper().strip()
+    d_code = (destination or "HWH").upper().strip()
+    j_meta = get_station_meta(j_code)
+    d_meta = get_station_meta(d_code)
+
+    now_ist = datetime.now(IST)
+    live1 = load_live_train(leg1_train, refresh=refresh)
+    ref_dt = parse_iso_ist(live1.get("lastUpdatedAt"), now_ist) or now_ist
+    entries1 = _route_stops(live1, ref_dt)
+    prog1 = _estimate_train_progress(live1, entries1, j_code)
+    if not prog1:
+        raise ValueError(f"Train {leg1_train} does not stop at {j_meta['name']}.")
+    if prog1["already_passed"]:
+        raise ValueError(f"Train {leg1_train} has already passed {j_meta['name']}.")
+
+    j_halt1 = prog1["target"]
+    j_foggy = j_halt1["weather"].get("foggy", False)
+    cur_loc = live1.get("currentLocation") or {}
+    cur_station_name = cur_loc.get("stationName") or prog1["anchor"]["name"]
+    cur_dist_left = round(max(0.0, j_halt1["distance_km"] - prog1["cur_dist"]), 1) if live1.get("isLive") else None
+
+    gps_info = None
+    if user_lat is not None and user_lng is not None:
+        dist_j = haversine_km(user_lat, user_lng, j_meta.get("lat"), j_meta.get("lng"))
+        dist_d = haversine_km(user_lat, user_lng, d_meta.get("lat"), d_meta.get("lng"))
+        gps_info = {
+            "dist_to_junction_km": dist_j,
+            "dist_to_dest_km": dist_d,
+            "at_junction": dist_j is not None and dist_j <= 3.0
+        }
+
+    board = {}
+    board_trains = []
+    try:
+        board = load_station_board(j_code, refresh=refresh)
+        board_trains = _parse_board_trains(board, j_code, d_code, leg1_train, j_halt1["eta_dt"] - timedelta(minutes=2), now_ist)
+    except Exception:
+        board_trains = []
+
+    selected_leg2 = None
+    leg2_info = None
+    if leg2_train and str(leg2_train).strip():
+        l2_num = str(leg2_train).strip()
+        live2 = load_live_train(l2_num, refresh=refresh)
+        ref2 = parse_iso_ist(live2.get("lastUpdatedAt"), now_ist) or now_ist
+        entries2 = _route_stops(live2, ref2)
+        idx_j2 = next((i for i, e in enumerate(entries2) if e["code"] == j_code), None)
+        idx_d2 = next((i for i, e in enumerate(entries2) if e["code"] == d_code), None)
+        if idx_j2 is None:
+            raise ValueError(f"Connecting train {l2_num} does not stop at {j_meta['name']}.")
+        if idx_d2 is None or idx_d2 <= idx_j2:
+            raise ValueError(f"Connecting train {l2_num} does not reach {d_meta['name']} after {j_meta['name']}.")
+
+        e_j2 = entries2[idx_j2]
+        e_d2 = entries2[idx_d2]
+        delay2 = int(live2.get("delayMinutes") or 0)
+        dep2_dt = e_j2["rep_dep"] or (e_j2["sched_dep"] + timedelta(minutes=delay2 if live2.get("isLive") else 0) if e_j2["sched_dep"] else None)
+        arr_d2 = e_d2["rep_arr"] or (e_d2["sched_arr"] + timedelta(minutes=delay2 if live2.get("isLive") else 0) if e_d2["sched_arr"] else None)
+        if not dep2_dt:
+            raise ValueError(f"Departure time unavailable for train {l2_num} at {j_meta['name']}.")
+        while dep2_dt < j_halt1["eta_dt"] - timedelta(hours=3):
+            dep2_dt += timedelta(days=1)
+            if arr_d2:
+                arr_d2 += timedelta(days=1)
+        leg2_stops = []
+        for e in entries2[idx_j2:idx_d2 + 1]:
+            if e["is_halt"]:
+                dt_show = e["rep_arr"] or ((e["sched_arr"] or e["sched_dep"]) + timedelta(minutes=delay2 if live2.get("isLive") else 0)) if (e["sched_arr"] or e["sched_dep"]) else None
+                w = get_weather(e["code"], e["lat"] or SEED_MAP.get(e["code"], {}).get("lat"), e["lng"] or SEED_MAP.get(e["code"], {}).get("lng"))
+                leg2_stops.append({
+                    "code": e["code"], "name": e["name"],
+                    "platform": e["platform"] or "TBD",
+                    "eta_fmt": fmt_dt(dt_show),
+                    "weather": w
+                })
+        selected_leg2 = {
+            "number": l2_num,
+            "name": live2.get("trainName") or live2.get("train", {}).get("name") or l2_num,
+            "dep_dt": dep2_dt, "dep_fmt": fmt_dt(dep2_dt),
+            "dest_arr_fmt": fmt_dt(arr_d2),
+            "platform": e_j2["platform"] or "TBD",
+            "delay_min": delay2,
+            "is_live": bool(live2.get("isLive", False))
+        }
+        leg2_info = {**selected_leg2, "stops": leg2_stops}
+    elif board_trains:
+        pick = next(
+            (bt for bt in board_trains if _compute_transfer(j_halt1["eta_dt"], bt["dep_dt"], j_halt1["platform"], bt["platform"], j_code, j_foggy)["rail_margin_min"] >= 0),
+            board_trains[0]
+        )
+        selected_leg2 = {
+            "number": pick["number"], "name": pick["name"],
+            "dep_dt": pick["dep_dt"], "dep_fmt": pick["dep_fmt"],
+            "dest_arr_fmt": "Check train",
+            "platform": pick["platform"], "delay_min": pick["delay_min"],
+            "is_live": pick["is_live"], "auto_picked": True
+        }
+
+    transfer = None
+    if selected_leg2:
+        t_calc = _compute_transfer(j_halt1["eta_dt"], selected_leg2["dep_dt"], j_halt1["platform"], selected_leg2["platform"], j_code, j_foggy)
+        transfer = {
+            "station": j_code, "station_name": j_meta["name"],
+            "leg1_arr_fmt": j_halt1["eta_fmt"],
+            "leg1_window": f"{prog1['eta_low_fmt']}–{prog1['eta_high_fmt']}",
+            "leg2_dep_fmt": selected_leg2["dep_fmt"],
+            **t_calc
+        }
+
+    bailout_options = []
+    prior_halts = prog1["upcoming_halts"][:-1]
+    if len(prior_halts) > 4:
+        prior_halts = prior_halts[:2] + prior_halts[-2:]
+    for s in prior_halts:
+        road = get_road(s, j_meta)
+        if not road:
+            continue
+        walk_out = BUS_STAND_WALK_MIN.get(s["code"], 9)
+        bus_arr = s["eta_dt"] + timedelta(minutes=walk_out + 12 + road["bus_min"])
+        taxi_arr = s["eta_dt"] + timedelta(minutes=6 + 5 + road["taxi_min"])
+        bailout_options.append({
+            "station": s["code"], "station_name": s["name"],
+            "get_off_at": s["eta_fmt"],
+            "distance_km": road["distance_km"],
+            "bus_min": road["bus_min"],
+            "bus_arr_dt": bus_arr, "bus_arr_fmt": fmt_dt(bus_arr),
+            "bus_beats_rail_min": round((j_halt1["eta_dt"] - bus_arr).total_seconds() / 60),
+            "taxi_min": road["taxi_min"],
+            "taxi_arr_dt": taxi_arr, "taxi_arr_fmt": fmt_dt(taxi_arr),
+            "taxi_beats_rail_min": round((j_halt1["eta_dt"] - taxi_arr).total_seconds() / 60),
+            "fares": road["fares"]
+        })
+
+    best_bailout = None
+    if bailout_options:
+        best_bailout = max(bailout_options, key=lambda x: max(x["bus_beats_rail_min"], x["taxi_beats_rail_min"]))
+
+    origin_for_direct = prog1["upcoming_halts"][0] if prog1["upcoming_halts"] else j_meta
+    if gps_info and user_lat is not None and user_lng is not None and not live1.get("isLive"):
+        origin_for_direct = {"code": "GPS", "name": "Your location", "lat": user_lat, "lng": user_lng}
+    direct_road = get_road(origin_for_direct, d_meta)
+
+    options = []
+    for bt in board_trains[:6]:
+        tc = _compute_transfer(j_halt1["eta_dt"], bt["dep_dt"], j_halt1["platform"], bt["platform"], j_code, j_foggy)
+        if tc["rail_margin_min"] >= 0:
+            feas = "Same platform — tight" if (tc["same_platform"] and tc["rail_margin_min"] <= 2) else ("Makeable" if tc["rail_margin_min"] >= 5 else "Tight")
+        else:
+            feas = f"Miss by {abs(tc['rail_margin_min'])} min"
+        if bt["match_kind"] in ("direct_dest", "verified_stop"):
+            tag = "Direct to destination"
+        elif bt["match_kind"] == "nearby_terminal":
+            tag = f"Ends at {bt['dest_name']} (nearby terminal)"
+        else:
+            tag = f"Ends at {bt['dest_name']} (via corridor)"
+        options.append({
+            "mode": "TRAIN",
+            "title": f"{bt['number']} · {bt['name']}",
+            "subtitle": f"{j_meta['name']} → {d_meta['name']} · {tag}",
+            "time_label": f"Departs {bt['dep_fmt']}",
+            "platform": f"Platform {bt['platform']}" if bt["platform"] != "TBD" else "Platform TBD",
+            "status": feas,
+            "fare": "Local/Express fare",
+            "train_number": bt["number"],
+            "can_make": tc["rail_margin_min"] >= 0
+        })
+
+    if best_bailout:
+        options.append({
+            "mode": "BUS",
+            "title": f"Bus from {best_bailout['station_name']} to {j_meta['name']}",
+            "subtitle": f"Exit at {best_bailout['get_off_at']} · {best_bailout['distance_km']} km road (~{best_bailout['bus_min']} min)",
+            "time_label": f"Reaches {best_bailout['bus_arr_fmt']}",
+            "platform": "Highway bus stand",
+            "status": f"Saves {best_bailout['bus_beats_rail_min']} min" if best_bailout["bus_beats_rail_min"] > 0 else f"{abs(best_bailout['bus_beats_rail_min'])} min slower than rail",
+            "fare": best_bailout["fares"]["bus_label"] + " (est.)",
+            "can_make": best_bailout["bus_beats_rail_min"] > 0
+        })
+        options.append({
+            "mode": "TAXI",
+            "title": f"Taxi / cab from {best_bailout['station_name']} to {j_meta['name']}",
+            "subtitle": f"Exit at {best_bailout['get_off_at']} · {best_bailout['distance_km']} km road (~{best_bailout['taxi_min']} min)",
+            "time_label": f"Reaches {best_bailout['taxi_arr_fmt']}",
+            "platform": "Station taxi stand",
+            "status": f"Saves {best_bailout['taxi_beats_rail_min']} min" if best_bailout["taxi_beats_rail_min"] > 0 else f"{abs(best_bailout['taxi_beats_rail_min'])} min slower than rail",
+            "fare": best_bailout["fares"]["taxi_label"] + " (est.)",
+            "can_make": best_bailout["taxi_beats_rail_min"] > 0
+        })
+
+    if direct_road:
+        options.append({
+            "mode": "BUS",
+            "title": f"Direct bus: {direct_road['from_name']} to {d_meta['name']}",
+            "subtitle": f"{direct_road['distance_km']} km highway · ~{direct_road['bus_min']} min",
+            "time_label": f"~{direct_road['bus_min']} min ride",
+            "platform": "Road bypass",
+            "status": "Backup option",
+            "fare": direct_road["fares"]["bus_label"] + " (est.)",
+            "can_make": True
+        })
+        options.append({
+            "mode": "TAXI",
+            "title": f"Direct taxi / cab: {direct_road['from_name']} to {d_meta['name']}",
+            "subtitle": f"{direct_road['distance_km']} km highway · ~{direct_road['taxi_min']} min",
+            "time_label": f"~{direct_road['taxi_min']} min ride",
+            "platform": "Road bypass",
+            "status": "Backup option",
+            "fare": direct_road["fares"]["taxi_label"] + " (est.)",
+            "can_make": True
+        })
+
+    for idx, opt in enumerate(options, 1):
+        opt["serial"] = idx
+
+    verdict = "STAY_ON_TRAIN"
+    risk_label = "On track"
+    steps = []
+    if transfer and selected_leg2:
+        m = transfer["rail_margin_min"]
+        sp = transfer["same_platform"]
+        if m >= 0:
+            if sp and m <= 2:
+                risk_label = "Same platform — tight"
+                headline = f"Stay on {leg1_train} — Train {selected_leg2['number']} is on the same platform ({transfer['arr_platform']})."
+                summary = f"You arrive at {j_halt1['eta_fmt']} and {selected_leg2['number']} leaves at {selected_leg2['dep_fmt']} ({transfer['raw_buffer_min']} min gap, no platform change needed)."
+            elif m <= 4:
+                risk_label = "Tight connection"
+                headline = f"Stay on {leg1_train}, move promptly at {j_meta['name']}."
+                summary = f"Gap is {transfer['raw_buffer_min']} min (need {transfer['required_transfer_min']} min; {m} min spare)."
+            else:
+                risk_label = "Safe"
+                headline = f"Stay on {leg1_train} — comfortable connection at {j_meta['name']}."
+                summary = f"Estimated arrival {j_halt1['eta_fmt']} ({transfer['leg1_window']}) vs. {selected_leg2['number']} departure {selected_leg2['dep_fmt']} ({m} min spare)."
+            steps = [
+                f"Ride {leg1_train} to {j_meta['name']}, arriving around {j_halt1['eta_fmt']} (Platform {transfer['arr_platform']}).",
+                "Stay on the same platform and watch the coach position board." if sp else f"Cross to Platform {transfer['dep_platform']} (allow ~{transfer['required_transfer_min']} min).",
+                f"Board {selected_leg2['number']} ({selected_leg2['name']}) at {selected_leg2['dep_fmt']} toward {d_meta['name']}."
+            ]
+        else:
+            taxi_saves = best_bailout and best_bailout["taxi_arr_dt"] + timedelta(minutes=8) <= selected_leg2["dep_dt"]
+            bus_saves = best_bailout and best_bailout["bus_arr_dt"] + timedelta(minutes=8) <= selected_leg2["dep_dt"]
+            if bus_saves or taxi_saves:
+                verdict = "BAIL_OUT_BUS"
+                mode_word = "bus or taxi" if bus_saves else "taxi"
+                risk_label = f"Exit early — {mode_word}"
+                headline = f"Get off at {best_bailout['station_name']} and take a {mode_word} to {j_meta['name']}."
+                arr_t = best_bailout["bus_arr_fmt"] if bus_saves else best_bailout["taxi_arr_fmt"]
+                fare_t = best_bailout["fares"]["bus_label"] if bus_saves else best_bailout["fares"]["taxi_label"]
+                summary = f"Staying on {leg1_train} misses {selected_leg2['number']} by {abs(m)} min. Exiting at {best_bailout['station_name']} reaches {j_meta['name']} around {arr_t} (est. fare {fare_t})."
+                steps = [
+                    f"Get off {leg1_train} at {best_bailout['station_name']} at {best_bailout['get_off_at']}.",
+                    f"Take a {mode_word} to {j_meta['name']} ({best_bailout['distance_km']} km, est. {fare_t}).",
+                    f"Reach {j_meta['name']} around {arr_t} and board {selected_leg2['number']} at Platform {transfer['dep_platform']} ({selected_leg2['dep_fmt']})."
+                ]
+            else:
+                verdict = "IMPOSSIBLE"
+                risk_label = "Will miss train"
+                headline = f"Not possible — you will miss Train {selected_leg2['number']} at {j_meta['name']}."
+                summary = f"Estimated arrival {j_halt1['eta_fmt']} misses {selected_leg2['dep_fmt']} by {abs(m)} min even after platform rules."
+                next_train = next((o for o in options if o["mode"] == "TRAIN" and o["can_make"] and o.get("train_number") != selected_leg2["number"]), None)
+                steps = [f"Skip rushing for {selected_leg2['number']} — the math shows you arrive {abs(m)} min short."]
+                if next_train:
+                    steps.append(f"Best next train from {j_meta['name']}: {next_train['title']} ({next_train['time_label']}, {next_train['platform']}).")
+                if direct_road:
+                    steps.append(f"Road backup from {direct_road['from_name']} to {d_meta['name']}: Bus {direct_road['fares']['bus_label']} (~{direct_road['bus_min']}m) or Taxi {direct_road['fares']['taxi_label']} (~{direct_road['taxi_min']}m).")
+    else:
+        headline = f"Train {leg1_train} reaches {j_meta['name']} around {j_halt1['eta_fmt']}."
+        summary = f"No live connecting trains showed up in the {j_meta['name']} board window right now — check the road options below or type a specific train number."
+        steps = [
+            f"Check platform {j_halt1['platform']} at {j_meta['name']} upon arrival ({j_halt1['eta_fmt']}).",
+            "Use the numbered bus and taxi options below if you need a road backup."
+        ]
+
+    if prog1["fog_stops"]:
+        summary += f" Visibility slowdown factored in near {', '.join(prog1['fog_stops'][:3])}."
+
+    return {
+        "verdict": verdict,
+        "risk_label": risk_label,
+        "headline": headline,
+        "summary": summary,
+        "spoken_summary": f"{headline} {summary}",
+        "steps": steps,
+        "leg1": {
+            "number": str(live1.get("trainNumber") or leg1_train),
+            "name": live1.get("trainName") or live1.get("train", {}).get("name") or leg1_train,
+            "is_live": bool(live1.get("isLive", False)),
+            "status": live1.get("status") or "scheduled",
+            "delay_min": prog1["delay_min"],
+            "current_station_name": cur_station_name,
+            "segment_progress": cur_loc.get("segmentProgress"),
+            "distance_to_junction_km": cur_dist_left,
+            "last_updated_fmt": fmt_dt(prog1["last_dt"]) if live1.get("isLive") else None,
+            "staleness_min": prog1["staleness_min"],
+            "eta_window": f"{prog1['eta_low_fmt']}–{prog1['eta_high_fmt']}",
+            "stops": [
+                {
+                    "code": s["code"], "name": s["name"],
+                    "platform": s["platform"],
+                    "dist_from_now_km": s["dist_from_now_km"],
+                    "sched_arr_fmt": s["sched_arr_fmt"],
+                    "eta_fmt": s["eta_fmt"],
+                    "weather": s["weather"]
+                }
+                for s in prog1["upcoming_halts"]
+            ]
+        },
+        "leg2": leg2_info,
+        "transfer": transfer,
+        "best_bailout": best_bailout,
+        "direct_road": direct_road,
+        "options": options,
+        "gps": gps_info,
+        "data_quality": {
+            "is_live": bool(live1.get("isLive", False)),
+            "staleness_min": prog1["staleness_min"],
+            "fog_stops": prog1["fog_stops"],
+            "uncertainty_min": prog1["uncertainty_min"]
+        }
+    }
+
+
+def parse_voice_query(text):
+    t = text or ""
+    trains = re.findall(r"\b\d{4,5}\b", t)
+    low = t.lower()
+    hits = []
+    for s in SEED_STATIONS:
+        keys = [s["name"].lower().replace(" jn", ""), s["code"].lower()]
+        if s["code"] == "BWN":
+            keys.append("burdwan")
+        for k in keys:
+            pos = low.find(k)
+            if pos != -1 and s["code"] not in [c for _, c in hits]:
+                hits.append((pos, s["code"], s["name"]))
+                break
+    hits.sort()
+    return {
+        "raw_text": t,
+        "leg1_train": trains[0] if len(trains) >= 1 else None,
+        "leg2_train": trains[1] if len(trains) >= 2 else None,
+        "junction": hits[0][1] if len(hits) >= 2 else ("BWN" if "bardhaman" in low or "burdwan" in low else None),
+        "destination": hits[-1][1] if len(hits) >= 2 else ("HWH" if "howrah" in low else None)
+    }

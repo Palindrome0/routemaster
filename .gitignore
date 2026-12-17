@@ -1,0 +1,10 @@
+.env
+frontend/.env
+.venv/
+.aws-sam/
+.lambda_build/
+data/raw/cache/
+frontend/node_modules/
+frontend/dist/
+__pycache__/
+*.pyc
