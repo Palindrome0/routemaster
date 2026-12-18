@@ -1,8 +1,144 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+  --rm-bg: #f0f7ff;
+  --rm-header: #f5faff;
+  --rm-surface: #ffffff;
+  --rm-inset: #f4f8fe;
+  --rm-border: #cfe0f5;
+  --rm-border-muted: #dbeafe;
+  --rm-accent: #2563eb;
+  --rm-accent-hover: #1d4ed8;
+  --rm-accent-soft: #dbeafe;
+  --rm-fg: #0f172a;
+  --rm-fg-muted: #526580;
+  --rm-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html.dark {
+  color-scheme: dark;
+  --rm-bg: #0d1117;
+  --rm-header: #010409;
+  --rm-surface: #161b22;
+  --rm-inset: #0d1117;
+  --rm-border: #30363d;
+  --rm-border-muted: #21262d;
+  --rm-accent: #2563eb;
+  --rm-accent-hover: #1d4ed8;
+  --rm-accent-soft: rgba(37, 99, 235, 0.18);
+  --rm-fg: #e6edf3;
+  --rm-fg-muted: #8b949e;
+}
+
+html {
+  scroll-behavior: smooth;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+html, body, #root {
+  min-height: 100%;
+  background-color: var(--rm-bg);
+  color: var(--rm-fg);
+}
 
 body {
-  background: #f8fafc;
-  color: #0f172a;
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  -webkit-font-smoothing: antialiased;
+  background-image: linear-gradient(180deg, #ebf5ff 0%, #f2f8ff 48%, #e9f3ff 100%);
+}
+
+html.dark body {
+  background-image: none;
+}
+
+html.dark input,
+html.dark select,
+html.dark textarea {
+  color-scheme: dark;
+}
+
+html.dark input[type="date"]::-webkit-calendar-picker-indicator {
+  filter: invert(0.85);
+  opacity: 0.8;
+  cursor: pointer;
+}
+
+button,
+input,
+select,
+textarea {
+  transition-property: color, background-color, border-color, transform, opacity;
+  transition-duration: 160ms;
+  transition-timing-function: var(--rm-ease);
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+@keyframes rmFadeIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.rm-fade-in {
+  animation: rmFadeIn 240ms var(--rm-ease) both;
+  will-change: opacity, transform;
+}
+
+.rm-card {
+  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.04), 0 6px 18px rgba(30, 64, 175, 0.04);
+}
+
+html.dark .rm-card {
+  box-shadow: none;
+}
+
+.rm-sticky-layer {
+  transform: translateZ(0);
+  will-change: transform;
+  contain: layout style;
+}
+
+.thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(37, 99, 235, 0.28) transparent;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.thin-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(37, 99, 235, 0.28);
+  border-radius: 9999px;
+}
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(37, 99, 235, 0.48);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .rm-fade-in {
+    animation: none;
+  }
+  button,
+  input,
+  select,
+  textarea {
+    transition-duration: 0ms;
+  }
 }

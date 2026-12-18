@@ -1,4 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
+import { LiveWeatherBanner } from './components/LiveWeatherBanner'
+import { TravelHelpAssistant } from './components/TravelHelpAssistant'
+import { OperationsDashboard } from './components/OperationsDashboard'
+import { Footer } from './components/Footer'
+import { loadLastRoute, saveLastRoute, type LastRoute } from './utils/weatherSource'
 
 const API = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
 
@@ -113,26 +118,26 @@ function StationPicker({ label, value, onSelect }: { label: string; value: Stati
 
   return (
     <div className="relative">
-      <label className="block text-xs font-medium text-slate-600 mb-1">{label}</label>
+      <label className="block text-xs font-medium text-[#526580] dark:text-[#8b949e] mb-1">{label}</label>
       <input
         value={text}
         onFocus={() => setOpen(true)}
         onBlur={() => setTimeout(() => setOpen(false), 150)}
         onChange={e => { setText(e.target.value); setOpen(true) }}
         placeholder="Type station name"
-        className="w-full h-9 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-[#2563EB]"
+        className="w-full h-9 px-3 text-sm bg-slate-50 dark:bg-[#0d1117] border border-[#cfe0f5] dark:border-[#30363d] text-slate-900 dark:text-[#e6edf3] rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-[#2563eb]"
       />
       {open && items.length > 0 && (
-        <div className="absolute z-20 mt-1 w-full bg-white border border-slate-200 rounded-lg shadow-md max-h-56 overflow-y-auto">
+        <div className="absolute z-20 mt-1 w-full bg-white dark:bg-[#161b22] border border-[#cfe0f5] dark:border-[#30363d] rounded-xl shadow-md max-h-56 overflow-y-auto">
           {items.map(s => (
             <button
               key={s.code}
               type="button"
               onMouseDown={() => { onSelect(s); setText(s.name); setOpen(false) }}
-              className="w-full text-left px-3 py-2 text-sm hover:bg-slate-50 flex items-center justify-between"
+              className="w-full text-left px-3 py-2 text-sm hover:bg-[#dbeafe]/60 dark:hover:bg-[#21262d] flex items-center justify-between"
             >
-              <span className="text-slate-900">{s.name}</span>
-              <span className="text-xs text-slate-400">{s.code}</span>
+              <span className="text-[#0f172a] dark:text-[#e6edf3]">{s.name}</span>
+              <span className="text-xs text-[#6e7781] dark:text-[#6e7681]">{s.code}</span>
             </button>
           ))}
         </div>
@@ -158,27 +163,27 @@ function TrainPicker({ label, value, placeholder, onChange }: { label: string; v
 
   return (
     <div className="relative">
-      <label className="block text-xs font-medium text-slate-600 mb-1">{label}</label>
+      <label className="block text-xs font-medium text-[#526580] dark:text-[#8b949e] mb-1">{label}</label>
       <input
         value={value}
         onFocus={() => setOpen(true)}
         onBlur={() => setTimeout(() => setOpen(false), 150)}
         onChange={e => { onChange(e.target.value); setOpen(true) }}
         placeholder={placeholder}
-        className="w-full h-9 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-[#2563EB]"
+        className="w-full h-9 px-3 text-sm bg-slate-50 dark:bg-[#0d1117] border border-[#cfe0f5] dark:border-[#30363d] text-slate-900 dark:text-[#e6edf3] rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-[#2563eb]"
       />
       {open && items.length > 0 && (
-        <div className="absolute z-20 mt-1 w-full bg-white border border-slate-200 rounded-lg shadow-md max-h-56 overflow-y-auto">
+        <div className="absolute z-20 mt-1 w-full bg-white dark:bg-[#161b22] border border-[#cfe0f5] dark:border-[#30363d] rounded-xl shadow-md max-h-56 overflow-y-auto">
           {items.map(t => (
             <button
               key={t.number}
               type="button"
               onMouseDown={() => { onChange(t.number); setOpen(false) }}
-              className="w-full text-left px-3 py-2 text-sm hover:bg-slate-50"
+              className="w-full text-left px-3 py-2 text-sm hover:bg-[#dbeafe]/60 dark:hover:bg-[#21262d]"
             >
-              <div className="font-medium text-slate-900">{t.number} · {t.name}</div>
+              <div className="font-medium text-[#0f172a] dark:text-[#e6edf3]">{t.number} · {t.name}</div>
               {(t.source_name || t.dest_name) && (
-                <div className="text-xs text-slate-500">{t.source_name} → {t.dest_name}</div>
+                <div className="text-xs text-[#526580] dark:text-[#8b949e]">{t.source_name} → {t.dest_name}</div>
               )}
             </button>
           ))}
@@ -194,11 +199,8 @@ export default function App() {
   const [leg2, setLeg2] = useState('')
   const [junction, setJunction] = useState<StationHit>({ code: '', name: '' })
   const [dest, setDest] = useState<StationHit>({ code: '', name: '' })
-  const [gps, setGps] = useState<{ lat: number; lng: number } | null>(null)
-  const [gpsStatus, setGpsStatus] = useState('')
-  const [showPnr, setShowPnr] = useState(false)
-  const [pnr, setPnr] = useState('')
-  const [pnrNote, setPnrNote] = useState('')
+  const [gps] = useState<{ lat: number; lng: number } | null>(null)
+  const [gpsStatus] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [journey, setJourney] = useState<Journey | null>(null)
@@ -215,6 +217,16 @@ export default function App() {
   const startedRef = useRef(0)
   const [voiceBusy, setVoiceBusy] = useState(false)
   const [voiceInfo, setVoiceInfo] = useState<VoiceInfo | null>(null)
+  const [view, setView] = useState<'passenger' | 'ops'>('passenger')
+  const [savedRoute, setSavedRoute] = useState<LastRoute | null>(() => loadLastRoute())
+  const [activeLoc, setActiveLoc] = useState<{ lat: number; lng: number; label: string; code?: string; source?: 'gps' | 'search' | 'manual' } | null>(null)
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('rm_dark') === '1'
+    } catch {
+      return false
+    }
+  })
   const [seatClass, setSeatClass] = useState('3A')
   const [seatQuota, setSeatQuota] = useState('GN')
   const [seatMap, setSeatMap] = useState<Record<string, any>>({})
@@ -222,20 +234,6 @@ export default function App() {
   const [showAllOpts, setShowAllOpts] = useState(false)
   const [sortBy, setSortBy] = useState<'arrival' | 'departure' | 'ride'>('arrival')
 
-  const useGps = () => {
-    if (!navigator.geolocation) {
-      setGpsStatus('GPS not supported in this browser.')
-      return
-    }
-    setGpsStatus('Locating...')
-    navigator.geolocation.getCurrentPosition(
-      pos => {
-        setGps({ lat: pos.coords.latitude, lng: pos.coords.longitude })
-        setGpsStatus('Location attached')
-      },
-      () => setGpsStatus('Location permission denied')
-    )
-  }
 
   const seatKey = (o: OptionItem) => `${o.train_number}_${o.from_code}_${o.to_code}_${o.dep_date}_${seatClass}_${seatQuota}`
   const checkSeats = async (o: OptionItem) => {
@@ -254,11 +252,6 @@ export default function App() {
     } finally {
       setSeatBusy(m => ({ ...m, [k]: false }))
     }
-  }
-  const checkPnr = async () => {
-    const r = await fetch(`${API}/pnr?pnr=${encodeURIComponent(pnr.trim())}`)
-    const d = await r.json()
-    setPnrNote(d.message || 'PNR lookup unavailable.')
   }
 
   const checkJourney = async (v: { t1: string; t2: string; j: string; d: string; date: string }, refresh = false) => {
@@ -446,6 +439,31 @@ export default function App() {
     }
   }
 
+
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode)
+    try {
+      localStorage.setItem('rm_dark', darkMode ? '1' : '0')
+    } catch {
+    }
+  }, [darkMode])
+
+  useEffect(() => {
+    if (!junction.code && !dest.code && !leg1) return
+    const next: LastRoute = {
+      leg1: leg1 || undefined,
+      leg2: leg2 || undefined,
+      junctionCode: junction.code || undefined,
+      junctionName: junction.name || undefined,
+      destCode: dest.code || undefined,
+      destName: dest.name || undefined,
+      leg1Date: leg1Date || undefined,
+    }
+    saveLastRoute(next)
+    setSavedRoute(next)
+  }, [leg1, leg2, junction.code, junction.name, dest.code, dest.name, leg1Date])
+
   const speak = (text: string) => {
     if (!('speechSynthesis' in window)) return
     window.speechSynthesis.cancel()
@@ -455,58 +473,122 @@ export default function App() {
   const vs = journey ? VERDICT_STYLE[journey.verdict] : VERDICT_STYLE.STAY_ON_TRAIN
 
   return (
-    <div className="min-h-screen bg-[#f8fafc] text-slate-900">
-      <header className="sticky top-0 z-10 bg-white border-b border-slate-200">
-        <div className="max-w-5xl mx-auto px-5 py-3.5 flex items-center justify-between gap-4">
-          <div className="flex items-baseline gap-3">
-            <span className="text-lg font-semibold tracking-tight text-slate-900">RouteMaster</span>
-            <span className="text-xs text-slate-500 hidden sm:inline">Live connection &amp; bail-out planner</span>
+    <div className="min-h-screen bg-transparent dark:bg-[#0d1117] text-[#0f172a] dark:text-[#e6edf3]">
+      <header className="rm-sticky-layer sticky top-0 z-30 w-full border-b border-[#cfe0f5] dark:border-[#30363d] bg-[#f5faff] dark:bg-[#010409]">
+        <div className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-14 grid grid-cols-[1fr_auto_1fr] items-center gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 shrink-0 rounded-xl bg-[#2563eb] text-white text-sm font-bold flex items-center justify-center shadow-xs">
+              R
+            </span>
+            <span className="hidden sm:inline text-sm font-semibold tracking-tight text-[#0f172a] dark:text-[#e6edf3] truncate">
+              RouteMaster
+            </span>
+            <span className="hidden lg:inline text-xs text-[#526580] dark:text-[#8b949e] truncate">
+              Connection &amp; delay planner
+            </span>
           </div>
-          <button
-            onClick={startVoice}
-            className={`text-xs font-medium px-3 py-1.5 rounded-lg border transition ${listening ? 'border-[#2563EB] bg-blue-50 text-[#2563EB]' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
-          >
-            {listening ? 'Listening… tap to stop' : 'Voice query'}
-          </button>
+
+          <nav className="inline-flex items-center bg-[#e5f0ff] dark:bg-[#161b22] border border-[#cfe0f5] dark:border-[#30363d] p-1 rounded-xl text-xs font-medium justify-self-center">
+            <button
+              type="button"
+              onClick={() => setView('passenger')}
+              className={`px-3.5 py-1.5 rounded-xl whitespace-nowrap cursor-pointer ${
+                view === 'passenger'
+                  ? 'bg-white dark:bg-[#21262d] text-[#1d4ed8] dark:text-[#60a5fa] shadow-xs'
+                  : 'text-[#526580] dark:text-[#8b949e] hover:text-[#0f172a] dark:hover:text-[#e6edf3]'
+              }`}
+            >
+              Route Planner
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('ops')}
+              className={`px-3.5 py-1.5 rounded-xl whitespace-nowrap cursor-pointer ${
+                view === 'ops'
+                  ? 'bg-white dark:bg-[#21262d] text-[#1d4ed8] dark:text-[#60a5fa] shadow-xs'
+                  : 'text-[#526580] dark:text-[#8b949e] hover:text-[#0f172a] dark:hover:text-[#e6edf3]'
+              }`}
+            >
+              Weather &amp; Delays
+            </button>
+          </nav>
+
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setDarkMode(d => !d)}
+              aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={darkMode ? 'Light mode' : 'Dark mode'}
+              className="h-9 w-9 rounded-full border border-[#cfe0f5] dark:border-[#30363d] bg-white dark:bg-[#21262d] text-[#2563eb] dark:text-[#60a5fa] hover:bg-[#dbeafe] dark:hover:bg-[#30363d] flex items-center justify-center cursor-pointer"
+            >
+              {darkMode ? (
+                <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2">
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" strokeLinecap="round" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" strokeLinejoin="round" />
+                </svg>
+              )}
+            </button>
+          </div>
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto px-5 py-6 space-y-5">
+      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
+
+        {view === 'ops' ? (
+          <OperationsDashboard
+            apiBase={API}
+            activeLocation={activeLoc}
+            lastRoute={savedRoute}
+            onSelectLocation={setActiveLoc}
+            onBackToPassenger={() => setView('passenger')}
+          />
+        ) : (
+          <>
+            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_350px] gap-5 items-start">
+              <div className="rm-sticky-layer lg:order-2 lg:sticky lg:top-[72px] lg:max-h-[calc(100vh-88px)] lg:overflow-y-auto thin-scroll">
+                <LiveWeatherBanner lastRoute={savedRoute} activeLocation={activeLoc} onActiveLocation={setActiveLoc} />
+              </div>
+              <div className="lg:order-1 space-y-5 min-w-0 rm-fade-in">
+
         {(voiceText || voiceBusy || voiceInfo) && (
-          <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5 space-y-2 text-xs">
+          <div className="bg-white dark:bg-[#161b22] border border-[#cfe0f5] dark:border-[#30363d] rounded-xl px-3.5 py-2.5 space-y-2 text-xs">
             {voiceText && (
-              <div className="text-slate-600">
-                <span className="font-medium text-slate-700">{listening ? 'Listening: ' : 'Heard: '}</span>
-                “{voiceText}”{listening && <span className="text-slate-400"> …</span>}
+              <div className="text-[#526580] dark:text-[#8b949e]">
+                <span className="font-medium text-[#334155] dark:text-[#c9d1d9]">{listening ? 'Listening: ' : 'Heard: '}</span>
+                “{voiceText}”{listening && <span className="text-[#6e7781] dark:text-[#6e7681]"> …</span>}
               </div>
             )}
-            {voiceBusy && <div className="text-slate-500">Understanding…</div>}
+            {voiceBusy && <div className="text-[#526580] dark:text-[#8b949e]">Understanding…</div>}
             {voiceInfo && !listening && (
-              <div className="border-t border-slate-100 pt-2 space-y-2">
+              <div className="border-t border-[#dbeafe] dark:border-[#21262d] pt-2 space-y-2">
                 {voiceInfo.corrected.trim() !== voiceText.trim() && (
-                  <div className="text-slate-700">
+                  <div className="text-[#334155] dark:text-[#c9d1d9]">
                     <span className="font-medium">Corrected: </span>“{voiceInfo.corrected}”
                   </div>
                 )}
                 <div className="flex flex-wrap gap-1.5">
                   {voiceInfo.chips.map(c => (
-                    <span key={c.label} className="px-2 py-1 rounded-md bg-slate-50 border border-slate-200 text-slate-700">
-                      <span className="text-slate-500">{c.label}: </span>
+                    <span key={c.label} className="px-2 py-1 rounded-xl bg-[#f4f8fe] dark:bg-[#0d1117] border border-[#cfe0f5] dark:border-[#30363d] text-[#334155] dark:text-[#c9d1d9]">
+                      <span className="text-[#526580] dark:text-[#8b949e]">{c.label}: </span>
                       <span className="font-medium">{c.value}</span>
-                      {c.note && <span className="text-slate-400"> ({c.note})</span>}
+                      {c.note && <span className="text-[#6e7781] dark:text-[#6e7681]"> ({c.note})</span>}
                     </span>
                   ))}
                 </div>
                 {voiceInfo.fuzzy.map(f => (
-                  <div key={f.heard} className="text-slate-500">“{f.heard}” was read as {f.matched}.</div>
+                  <div key={f.heard} className="text-[#526580] dark:text-[#8b949e]">“{f.heard}” was read as {f.matched}.</div>
                 ))}
                 <div className="flex flex-wrap items-center gap-3">
-                  <span className="text-slate-500">Checked with these details. If something is wrong, fix that box and check again.</span>
+                  <span className="text-[#526580] dark:text-[#8b949e]">Checked with these details. If something is wrong, fix that box and check again.</span>
                   <button
                     type="button"
                     onClick={() => runCheck()}
                     disabled={loading}
-                    className="h-8 px-4 text-xs font-medium text-white bg-[#2563EB] hover:bg-blue-700 disabled:opacity-60 rounded-lg"
+                    className="h-8 px-4 text-xs font-medium text-white bg-[#2563eb] dark:bg-[#2563eb] text-white hover:bg-[#1d4ed8] dark:hover:bg-[#1d4ed8] disabled:opacity-50 rounded-xl rounded-xl"
                   >
                     {loading ? 'Tracking...' : 'Check again'}
                   </button>
@@ -516,17 +598,17 @@ export default function App() {
           </div>
         )}
 
-        <section className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-4">
+        <section className="bg-white dark:bg-[#161b22] border border-[#cfe0f5] dark:border-[#30363d] rounded-2xl p-5 rm-card space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
             <TrainPicker label="Current train" value={leg1} placeholder="Train no. or name (e.g. 12301)" onChange={setLeg1} />
             <div className="flex flex-col gap-1">
-              <label className="text-xs font-medium text-slate-600">Start date (optional)</label>
+              <label className="text-xs font-medium text-[#526580] dark:text-[#8b949e]">Start date (optional)</label>
               <input
                 type="date"
                 value={leg1Date}
                 onChange={e => setLeg1Date(e.target.value)}
                 title="Train start date (leave blank for latest live run)"
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-400 focus:outline-none"
+                className="w-full rounded-xl border border-[#cfe0f5] dark:border-[#30363d] bg-white dark:bg-[#161b22] px-3 py-2 text-sm text-[#0f172a] dark:text-[#e6edf3] focus:border-slate-400 focus:outline-none"
               />
             </div>
             <StationPicker label="Change station" value={junction} onSelect={setJunction} />
@@ -536,106 +618,111 @@ export default function App() {
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <div className="flex flex-wrap items-center gap-3">
-              <button type="button" onClick={useGps} className="text-xs font-medium text-slate-700 border border-slate-300 bg-white hover:bg-slate-50 px-3 py-1.5 rounded-lg">
-                {gps ? 'GPS attached' : 'Use my GPS'}
-              </button>
-              {gpsStatus && <span className="text-xs text-slate-500">{gpsStatus}</span>}
-              <button type="button" onClick={() => setShowPnr(v => !v)} className="text-xs text-slate-500 hover:text-slate-800 underline">
-                Have a PNR?
-              </button>
+              {gpsStatus && <span className="text-xs text-[#526580] dark:text-[#8b949e]">{gpsStatus}</span>}
             </div>
             <div className="flex items-center gap-2">
               {journey && (
-                <button type="button" onClick={() => runCheck(undefined, true)} disabled={loading} className="h-9 px-3 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg">
+                <button type="button" onClick={() => runCheck(undefined, true)} disabled={loading} className="h-9 px-3 text-sm font-medium text-[#334155] dark:text-[#c9d1d9] bg-white dark:bg-[#161b22] border border-[#cfe0f5] dark:border-[#30363d] hover:bg-[#dbeafe]/60 dark:hover:bg-[#21262d] rounded-xl">
                   Refresh live
                 </button>
               )}
-              <button type="button" onClick={() => runCheck()} disabled={loading} className="h-9 px-5 text-sm font-medium text-white bg-[#2563EB] hover:bg-blue-700 disabled:opacity-60 rounded-lg">
+              <div className="flex items-stretch gap-2.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={startVoice}
+                  aria-label={listening ? 'Stop voice search' : 'Speak your route'}
+                  title={listening ? 'Stop listening' : 'Speak your route'}
+                  className={`h-10 w-10 shrink-0 rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
+                    listening
+                      ? 'bg-rose-500 border-rose-500 text-white animate-pulse'
+                      : 'bg-white dark:bg-[#21262d] border-slate-300 dark:border-[#30363d] text-slate-700 dark:text-[#e6edf3] hover:bg-slate-100 dark:hover:bg-[#30363d]'
+                  }`}
+                >
+                  <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2">
+                    <rect x="9" y="3" width="6" height="11" rx="3" />
+                    <path d="M5 10a7 7 0 0 0 14 0M12 17v4m-4 0h8" strokeLinecap="round" />
+                  </svg>
+                </button>
+                <button type="button" onClick={() => runCheck()} disabled={loading} className="h-9 px-5 text-sm font-medium text-white bg-[#2563eb] dark:bg-[#2563eb] text-white hover:bg-[#1d4ed8] dark:hover:bg-[#1d4ed8] disabled:opacity-50 rounded-xl rounded-xl">
                 {loading ? 'Tracking...' : 'Check live route'}
               </button>
+              </div>
             </div>
           </div>
 
-          {showPnr && (
-            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-              <input value={pnr} onChange={e => setPnr(e.target.value)} placeholder="10-digit PNR" className="h-9 px-3 text-sm border border-slate-300 rounded-lg w-52" />
-              <button type="button" onClick={checkPnr} className="h-9 px-3 text-sm font-medium border border-slate-300 rounded-lg hover:bg-slate-50">Lookup</button>
-              {pnrNote && <span className="text-xs text-slate-500">{pnrNote}</span>}
-            </div>
-          )}
 
-          {error && <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3.5 py-2">{error}</div>}
+          {error && <div className="text-sm text-[#cf222e] dark:text-[#f85149] bg-[#ffebe9]/70 dark:bg-[#f85149]/15 border border-[#ffcecb] dark:border-[#f85149]/40 rounded-xl px-3.5 py-2">{error}</div>}
         </section>
 
         {journey && (
           <>
-            <section className={`bg-white border border-slate-200 border-l-4 ${vs.border} rounded-xl p-5 shadow-xs space-y-3`}>
+            <section className={`bg-white border border-slate-200 border-l-4 ${vs.border} rounded-2xl p-5 rm-card shadow-xs space-y-3`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className={`text-xs font-medium px-2.5 py-0.5 rounded-full border ${vs.badge}`}>{journey.risk_label}</span>
                   {(journey.leg1.ml_extra_min ?? 0) > 0 && (
-                    <span className="text-xs font-medium px-2.5 py-0.5 rounded-full border bg-amber-50 text-amber-700 border-amber-200">
+                    <span className="text-xs font-medium px-2.5 py-0.5 rounded-full border bg-[#fff8c5]/70 dark:bg-[#bb8009]/15 text-[#9a6700] dark:text-[#d29922] border-[#fae17d] dark:border-[#bb8009]/40">
                       +{journey.leg1.ml_extra_min}m ML (live {journey.leg1.live_eta_fmt})
                     </span>
                   )}
-                  <span className="text-xs text-slate-500">
+                  <span className="text-xs text-[#526580] dark:text-[#8b949e]">
                     {journey.leg1.is_live
                       ? `Live · near ${journey.leg1.current_station_name} · ${journey.leg1.delay_min > 0 ? `${journey.leg1.delay_min}m late` : 'on time'} · updated ${journey.leg1.last_updated_fmt}`
                       : 'Not live right now · using timetable + weather estimate'}
                   </span>
                 </div>
-                <button onClick={() => speak(journey.spoken_summary)} className="text-xs font-medium text-[#2563EB] hover:underline">
+                <button onClick={() => speak(journey.spoken_summary)} className="text-xs font-medium text-[#2563eb] dark:text-[#60a5fa] hover:underline">
                   Read aloud
                 </button>
               </div>
-              <h2 className="text-lg font-semibold text-slate-900">{journey.headline}</h2>
-              <p className="text-sm text-slate-600">{journey.summary}</p>
-              <ol className="list-decimal list-inside space-y-1.5 text-sm text-slate-800">
+              <h2 className="text-lg font-semibold text-[#0f172a] dark:text-[#e6edf3]">{journey.headline}</h2>
+              <p className="text-sm text-[#526580] dark:text-[#8b949e]">{journey.summary}</p>
+              <ol className="list-decimal list-inside space-y-1.5 text-sm text-[#0f172a] dark:text-[#e6edf3]">
                 {journey.steps.map((s, i) => <li key={i}>{s}</li>)}
               </ol>
             </section>
 
             <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-              <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
-                <div className="text-xs font-medium text-slate-500">ETA at {journey.leg1.stops[journey.leg1.stops.length - 1]?.name}</div>
+              <div className="bg-white dark:bg-[#161b22] border border-[#cfe0f5] dark:border-[#30363d] rounded-2xl p-4 shadow-xs">
+                <div className="text-xs font-medium text-[#526580] dark:text-[#8b949e]">ETA at {journey.leg1.stops[journey.leg1.stops.length - 1]?.name}</div>
                 <div className="mt-1 text-xl font-semibold tabular-nums">{journey.leg1.eta_window}</div>
-                <div className="mt-1 text-xs text-slate-600">
+                <div className="mt-1 text-xs text-[#526580] dark:text-[#8b949e]">
                   {journey.leg1.distance_to_junction_km !== null ? `${journey.leg1.distance_to_junction_km} km left · ` : ''}speed + weather model
                 </div>
               </div>
 
-              <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
-                <div className="text-xs font-medium text-slate-500">Platform transfer</div>
+              <div className="bg-white dark:bg-[#161b22] border border-[#cfe0f5] dark:border-[#30363d] rounded-2xl p-4 shadow-xs">
+                <div className="text-xs font-medium text-[#526580] dark:text-[#8b949e]">Platform transfer</div>
                 <div className="mt-1 text-xl font-semibold tabular-nums">
                   {journey.transfer ? `P${journey.transfer.arr_platform} → P${journey.transfer.dep_platform}` : '—'}
                 </div>
-                <div className="mt-1 text-xs text-slate-600">
+                <div className="mt-1 text-xs text-[#526580] dark:text-[#8b949e]">
                   {journey.transfer
                     ? `${journey.transfer.catch_prob_pct !== undefined ? `${journey.transfer.catch_prob_pct}% catch chance · ` : ''}${journey.transfer.same_platform ? 'Same platform' : `${journey.transfer.required_transfer_min}m buffer`}`
                     : 'Pick a connecting train'}
                 </div>
               </div>
 
-              <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
-                <div className="text-xs font-medium text-slate-500">Estimated road fare</div>
-                <div className="mt-1 text-base font-semibold text-slate-900 tabular-nums">
+              <div className="bg-white dark:bg-[#161b22] border border-[#cfe0f5] dark:border-[#30363d] rounded-2xl p-4 shadow-xs">
+                <div className="text-xs font-medium text-[#526580] dark:text-[#8b949e]">Estimated road fare</div>
+                <div className="mt-1 text-base font-semibold text-[#0f172a] dark:text-[#e6edf3] tabular-nums">
                   {(journey.best_bailout?.fares || journey.direct_road?.fares)
                     ? `Bus ${(journey.best_bailout?.fares || journey.direct_road?.fares)!.bus_label}`
                     : 'Check options'}
                 </div>
-                <div className="mt-1 text-xs text-slate-600 tabular-nums">
+                <div className="mt-1 text-xs text-[#526580] dark:text-[#8b949e] tabular-nums">
                   {(journey.best_bailout?.fares || journey.direct_road?.fares)
                     ? `Taxi ${(journey.best_bailout?.fares || journey.direct_road?.fares)!.taxi_label}${journey.best_bailout ? '' : ' · direct'}`
                     : 'Based on highway distance'}
                 </div>
               </div>
 
-              <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
-                <div className="text-xs font-medium text-slate-500">Weather &amp; GPS</div>
-                <div className="mt-1 text-sm font-semibold text-slate-900">
+              <div className="bg-white dark:bg-[#161b22] border border-[#cfe0f5] dark:border-[#30363d] rounded-2xl p-4 shadow-xs">
+                <div className="text-xs font-medium text-[#526580] dark:text-[#8b949e]">Weather &amp; GPS</div>
+                <div className="mt-1 text-sm font-semibold text-[#0f172a] dark:text-[#e6edf3]">
                   {journey.data_quality.fog_stops.length ? `Fog: ${journey.data_quality.fog_stops.slice(0, 2).join(', ')}` : 'Clear along route'}
                 </div>
-                <div className="mt-1 text-xs text-slate-600">
+                <div className="mt-1 text-xs text-[#526580] dark:text-[#8b949e]">
                   {journey.gps && journey.gps.dist_to_junction_km !== null
                     ? `You: ${journey.gps.dist_to_junction_km} km from change station`
                     : `Live feed age: ${journey.data_quality.staleness_min} min`}
@@ -643,30 +730,30 @@ export default function App() {
               </div>
             </section>
 
-            <section className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <section className="bg-white dark:bg-[#161b22] border border-[#cfe0f5] dark:border-[#30363d] rounded-2xl shadow-xs overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-[#cfe0f5] dark:border-[#30363d] flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-semibold text-slate-900">Available options</h3>
-                  <p className="text-xs text-slate-500">Trains from {junction.name}, nearby earlier hubs, and short road backups</p>
+                  <h3 className="text-sm font-semibold text-[#0f172a] dark:text-[#e6edf3]">Available options</h3>
+                  <p className="text-xs text-[#526580] dark:text-[#8b949e]">Trains from {junction.name}, nearby earlier hubs, and short road backups</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <select value={sortBy} onChange={e => setSortBy(e.target.value as 'arrival' | 'departure' | 'ride')} className="h-8 px-2 border border-slate-300 rounded-lg bg-white text-slate-700">
+                  <select value={sortBy} onChange={e => setSortBy(e.target.value as 'arrival' | 'departure' | 'ride')} className="h-8 px-2 border border-[#cfe0f5] dark:border-[#30363d] rounded-xl bg-white dark:bg-[#161b22] text-[#334155] dark:text-[#c9d1d9]">
                     <option value="arrival">Sort: Fastest arrival</option>
                     <option value="departure">Sort: Soonest departure</option>
                     <option value="ride">Sort: Shortest ride</option>
                   </select>
-                  <select value={seatClass} onChange={e => setSeatClass(e.target.value)} className="h-8 px-2 border border-slate-300 rounded-lg bg-white">
+                  <select value={seatClass} onChange={e => setSeatClass(e.target.value)} className="h-8 px-2 border border-[#cfe0f5] dark:border-[#30363d] rounded-xl bg-white dark:bg-[#161b22]">
                     {['SL', '3E', '3A', '2A', '1A', 'CC', '2S'].map(c => <option key={c} value={c}>{c}</option>)}
                   </select>
-                  <select value={seatQuota} onChange={e => setSeatQuota(e.target.value)} className="h-8 px-2 border border-slate-300 rounded-lg bg-white">
+                  <select value={seatQuota} onChange={e => setSeatQuota(e.target.value)} className="h-8 px-2 border border-[#cfe0f5] dark:border-[#30363d] rounded-xl bg-white dark:bg-[#161b22]">
                     <option value="GN">General (GN)</option>
                     <option value="TQ">Tatkal (TQ)</option>
                   </select>
                 </div>
               </div>
-              <div className="divide-y divide-slate-100">
+              <div className="divide-y divide-[#e8f1fc] dark:divide-[#21262d]">
                 {journey.options.length === 0 && (
-                  <div className="px-5 py-4 text-sm text-slate-500">No upcoming connections found right now.</div>
+                  <div className="px-5 py-4 text-sm text-[#526580] dark:text-[#8b949e]">No upcoming connections found right now.</div>
                 )}
                 {(() => {
                   const sorted = [...journey.options].sort((a, b) => {
@@ -693,13 +780,13 @@ export default function App() {
                   return (showAllOpts ? sorted : sorted.slice(0, 3)).map(opt => (
                   <div key={opt.serial} className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-start gap-3">
-                      <span className="text-xs font-semibold text-slate-500 tabular-nums w-5 pt-0.5">{opt.serial}.</span>
+                      <span className="text-xs font-semibold text-[#526580] dark:text-[#8b949e] tabular-nums w-5 pt-0.5">{opt.serial}.</span>
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className={`text-[11px] font-medium px-2 py-0.5 rounded border ${opt.mode === 'TRAIN' ? 'bg-blue-50 text-[#2563EB] border-blue-200' : opt.mode === 'BUS' ? 'bg-slate-50 text-slate-700 border-slate-200' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>
+                          <span className={`text-[11px] font-medium px-2 py-0.5 rounded border ${opt.mode === 'TRAIN' ? 'bg-[#dbeafe]/75 dark:bg-[#388bfd]/15 text-[#2563eb] dark:text-[#60a5fa] border-[#bfdbfe] dark:border-[#388bfd]/40' : opt.mode === 'BUS' ? 'bg-[#f4f8fe] dark:bg-[#0d1117] text-[#334155] dark:text-[#c9d1d9] border-[#cfe0f5] dark:border-[#30363d]' : 'bg-[#fff8c5]/70 dark:bg-[#bb8009]/15 text-[#9a6700] dark:text-[#d29922] border-[#fae17d] dark:border-[#bb8009]/40'}`}>
                             {opt.mode}
                           </span>
-                          <span className="text-sm font-medium text-slate-900">{opt.title}</span>
+                          <span className="text-sm font-medium text-[#0f172a] dark:text-[#e6edf3]">{opt.title}</span>
                           {opt.mode === 'TRAIN' && (opt.risk_level || opt.predicted_delay_min != null) && (
                             <span
                               title={opt.delay_model || 'fogchain_xgb_india_v2'}
@@ -709,18 +796,18 @@ export default function App() {
                             </span>
                           )}
                         </div>
-                        <div className="text-xs text-slate-500 mt-0.5">{opt.subtitle}</div>
+                        <div className="text-xs text-[#526580] dark:text-[#8b949e] mt-0.5">{opt.subtitle}</div>
                         {opt.duration_label && (
-                          <div className="text-[11px] font-medium text-slate-600 mt-1">{opt.duration_label}</div>
+                          <div className="text-[11px] font-medium text-[#526580] dark:text-[#8b949e] mt-1">{opt.duration_label}</div>
                         )}
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-4 text-right">
                       <div>
-                        <div className="text-sm font-medium text-slate-900 tabular-nums">{opt.time_label}</div>
-                        <div className="text-xs text-slate-500">{opt.platform} · {opt.fare}</div>
+                        <div className="text-sm font-medium text-[#0f172a] dark:text-[#e6edf3] tabular-nums">{opt.time_label}</div>
+                        <div className="text-xs text-[#526580] dark:text-[#8b949e]">{opt.platform} · {opt.fare}</div>
                       </div>
-                      <span className={`text-xs font-medium px-2 py-0.5 rounded-full border ${opt.can_make ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
+                      <span className={`text-xs font-medium px-2 py-0.5 rounded-full border ${opt.can_make ? 'bg-[#dafbe1]/60 dark:bg-[#2ea043]/15 text-[#1a7f37] dark:text-[#3fb950] border-[#aceebb] dark:border-[#2ea043]/40' : 'bg-[#ffebe9]/70 dark:bg-[#f85149]/15 text-[#cf222e] dark:text-[#f85149] border-[#ffcecb] dark:border-[#f85149]/40'}`}>
                         {opt.status}
                       </span>
                       {opt.mode === 'TRAIN' && opt.train_number && opt.from_code && opt.to_code && opt.dep_date && (() => {
@@ -728,13 +815,13 @@ export default function App() {
                         const sr = seatMap[k]
                         return (
                           <div className="flex items-center gap-2">
-                            <button onClick={() => checkSeats(opt)} disabled={seatBusy[k]} className="text-xs font-medium px-2.5 py-1 rounded border border-slate-300 hover:bg-slate-50 disabled:opacity-50">
+                            <button onClick={() => checkSeats(opt)} disabled={seatBusy[k]} className="text-xs font-medium px-2.5 py-1 rounded border border-[#cfe0f5] dark:border-[#30363d] hover:bg-[#dbeafe]/60 dark:hover:bg-[#21262d] disabled:opacity-50">
                               {seatBusy[k] ? 'Checking...' : 'Check seats'}
                             </button>
                             {sr && (sr.ok ? (
-                              <span className="text-xs font-medium text-emerald-700">{sr.status_label}{sr.fare_inr ? ` · ₹${sr.fare_inr}` : ''}</span>
+                              <span className="text-xs font-medium text-[#1a7f37] dark:text-[#3fb950]">{sr.status_label}{sr.fare_inr ? ` · ₹${sr.fare_inr}` : ''}</span>
                             ) : (
-                              <a href={sr.fallback_url || 'https://www.irctc.co.in'} target="_blank" rel="noreferrer" className="text-xs text-amber-700 underline" title={sr.error}>
+                              <a href={sr.fallback_url || 'https://www.irctc.co.in'} target="_blank" rel="noreferrer" className="text-xs text-[#9a6700] dark:text-[#d29922] underline" title={sr.error}>
                                 Check IRCTC
                               </a>
                             ))}
@@ -742,7 +829,7 @@ export default function App() {
                         )
                       })()}
                       {opt.mode === 'TRAIN' && opt.train_number && opt.train_number !== journey.leg1.number && (!opt.from_code || opt.from_code === junction.code) && (
-                        <button onClick={() => runCheck(opt.train_number)} className="text-xs font-medium text-[#2563EB] hover:underline">
+                        <button onClick={() => runCheck(opt.train_number)} className="text-xs font-medium text-[#2563eb] dark:text-[#60a5fa] hover:underline">
                           Compare
                         </button>
                       )}
@@ -752,11 +839,11 @@ export default function App() {
                 })()}
               </div>
               {journey.options.length > 3 && (
-                <div className="px-5 py-2.5 border-t border-slate-100 bg-slate-50/50 text-center">
+                <div className="px-5 py-2.5 border-t border-[#dbeafe] dark:border-[#21262d] bg-slate-50/50 text-center">
                   <button
                     type="button"
                     onClick={() => setShowAllOpts(v => !v)}
-                    className="text-xs font-medium text-[#2563EB] hover:underline"
+                    className="text-xs font-medium text-[#2563eb] dark:text-[#60a5fa] hover:underline"
                   >
                     {showAllOpts ? 'Show top 3 only' : `Show all ${journey.options.length} options`}
                   </button>
@@ -764,14 +851,14 @@ export default function App() {
               )}
             </section>
 
-            <section className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-slate-200">
-                <h3 className="text-sm font-semibold text-slate-900">{journey.leg1.number} · {journey.leg1.name}</h3>
-                <p className="text-xs text-slate-500">Remaining stops up to {junction.name} with speed/weather ETA and platforms</p>
+            <section className="bg-white dark:bg-[#161b22] border border-[#cfe0f5] dark:border-[#30363d] rounded-2xl shadow-xs overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-[#cfe0f5] dark:border-[#30363d]">
+                <h3 className="text-sm font-semibold text-[#0f172a] dark:text-[#e6edf3]">{journey.leg1.number} · {journey.leg1.name}</h3>
+                <p className="text-xs text-[#526580] dark:text-[#8b949e]">Remaining stops up to {junction.name} with speed/weather ETA and platforms</p>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm text-left">
-                  <thead className="bg-slate-50 text-xs text-slate-500 border-b border-slate-200">
+                  <thead className="bg-[#f4f8fe] dark:bg-[#0d1117] text-xs text-[#526580] dark:text-[#8b949e] border-b border-[#cfe0f5] dark:border-[#30363d]">
                     <tr>
                       <th className="px-5 py-2 font-medium">Station</th>
                       <th className="px-3 py-2 font-medium">Distance</th>
@@ -780,17 +867,17 @@ export default function App() {
                       <th className="px-5 py-2 font-medium">Weather</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-[#e8f1fc] dark:divide-[#21262d]">
                     {journey.leg1.stops.map(s => (
                       <tr key={s.code}>
-                        <td className="px-5 py-2.5 font-medium text-slate-900">{s.name}</td>
-                        <td className="px-3 py-2.5 tabular-nums text-slate-600">{s.dist_from_now_km} km</td>
-                        <td className="px-3 py-2.5 tabular-nums text-slate-900">
-                          {s.eta_fmt} <span className="text-xs text-slate-400">(sch {s.sched_arr_fmt})</span>
+                        <td className="px-5 py-2.5 font-medium text-[#0f172a] dark:text-[#e6edf3]">{s.name}</td>
+                        <td className="px-3 py-2.5 tabular-nums text-[#526580] dark:text-[#8b949e]">{s.dist_from_now_km} km</td>
+                        <td className="px-3 py-2.5 tabular-nums text-[#0f172a] dark:text-[#e6edf3]">
+                          {s.eta_fmt} <span className="text-xs text-[#6e7781] dark:text-[#6e7681]">(sch {s.sched_arr_fmt})</span>
                         </td>
-                        <td className="px-3 py-2.5 tabular-nums text-slate-800">{s.platform !== 'TBD' ? `Platform ${s.platform}` : 'TBD'}</td>
+                        <td className="px-3 py-2.5 tabular-nums text-[#0f172a] dark:text-[#e6edf3]">{s.platform !== 'TBD' ? `Platform ${s.platform}` : 'TBD'}</td>
                         <td className="px-5 py-2.5">
-                          <span className={`text-xs px-2 py-0.5 rounded-full border ${s.weather.foggy ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-slate-50 text-slate-600 border-slate-200'}`}>
+                          <span className={`text-xs px-2 py-0.5 rounded-full border ${s.weather.foggy ? 'bg-[#fff8c5]/70 dark:bg-[#bb8009]/15 text-[#9a6700] dark:text-[#d29922] border-[#fae17d] dark:border-[#bb8009]/40' : 'bg-[#f4f8fe] dark:bg-[#0d1117] text-[#526580] dark:text-[#8b949e] border-[#cfe0f5] dark:border-[#30363d]'}`}>
                             {s.weather.temp_c !== null ? `${s.weather.temp_c}°C` : '--'} · {s.weather.visibility_m !== null ? `${s.weather.visibility_m}m` : s.weather.label}
                           </span>
                         </td>
@@ -803,10 +890,35 @@ export default function App() {
           </>
         )}
 
-        <footer className="text-xs text-slate-500 pb-6">
-          Live positions &amp; boards: RailRadar. Weather &amp; visibility: Open-Meteo. Road times: OSRM. Bus &amp; taxi fares are distance-based estimates.
-        </footer>
+        
+            <TravelHelpAssistant
+              apiBase={API}
+              context={{
+                leg1_train: leg1 || undefined,
+                leg2_train: leg2 || undefined,
+                junction: junction.code || undefined,
+                junction_name: junction.name || undefined,
+                destination: dest.code || undefined,
+                leg1_date: leg1Date || undefined,
+              }}
+            />
+              </div>
+            </div>
+          </>
+        )}
+
+        
       </main>
+      <Footer
+          onNavigate={v => {
+            setView(v)
+            window.scrollTo({ top: 0, behavior: 'smooth' })
+          }}
+          onOpenHelp={() => {
+            setView('passenger')
+            window.setTimeout(() => document.getElementById('travel-help')?.scrollIntoView({ behavior: 'smooth' }), 80)
+          }}
+        />
     </div>
   )
 }

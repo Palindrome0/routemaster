@@ -1,0 +1,94 @@
+{
+  "active_model": "fogchain_xgb_india_v2",
+  "evaluated_at_ist": "2026-12-18T14:08:10.334690+05:30",
+  "weather_gate": {
+    "visibility_m_lt": 1000,
+    "fog_count_gt": 0,
+    "humid_night": {
+      "humidity_gte": 85,
+      "hours_ist": "21:00-08:00"
+    }
+  },
+  "symmetric_leg2_shift": true,
+  "scenarios": [
+    {
+      "scenario": "Clear day (live)",
+      "model": "fogchain_xgb_india_v2",
+      "leg1_pred_min": 13.4,
+      "leg1_extra_min": 0.0,
+      "leg1_risk": "LOW",
+      "leg2_pred_min": 13.7,
+      "leg2_extra_min": 13.7,
+      "margin_min": 43,
+      "catch_prob_pct": 67
+    },
+    {
+      "scenario": "Clear night (live)",
+      "model": "fogchain_xgb_india_v2",
+      "leg1_pred_min": 14.6,
+      "leg1_extra_min": 0.0,
+      "leg1_risk": "LOW",
+      "leg2_pred_min": 12.2,
+      "leg2_extra_min": 12.2,
+      "margin_min": 36,
+      "catch_prob_pct": 64
+    },
+    {
+      "scenario": "Humid night (live)",
+      "model": "fogchain_xgb_india_v2",
+      "leg1_pred_min": 19.1,
+      "leg1_extra_min": 0.0,
+      "leg1_risk": "MODERATE",
+      "leg2_pred_min": 13.3,
+      "leg2_extra_min": 13.3,
+      "margin_min": 32,
+      "catch_prob_pct": 62
+    },
+    {
+      "scenario": "Moderate fog (live)",
+      "model": "fogchain_xgb_india_v2",
+      "leg1_pred_min": 43.9,
+      "leg1_extra_min": 0.0,
+      "leg1_risk": "MODERATE",
+      "leg2_pred_min": 13.3,
+      "leg2_extra_min": 13.3,
+      "margin_min": 12,
+      "catch_prob_pct": 55
+    },
+    {
+      "scenario": "Dense fog (live)",
+      "model": "fogchain_xgb_india_v2",
+      "leg1_pred_min": 48.0,
+      "leg1_extra_min": 0.0,
+      "leg1_risk": "HIGH",
+      "leg2_pred_min": 23.3,
+      "leg2_extra_min": 23.3,
+      "margin_min": 22,
+      "catch_prob_pct": 59
+    },
+    {
+      "scenario": "Dense fog (not live)",
+      "model": "fogchain_xgb_india_v2",
+      "leg1_pred_min": 3.2,
+      "leg1_extra_min": 3.2,
+      "leg1_risk": "LOW",
+      "leg2_pred_min": 23.3,
+      "leg2_extra_min": 23.3,
+      "margin_min": 39,
+      "catch_prob_pct": 65
+    }
+  ],
+  "fog_classifier": {
+    "name": "imd_visibility_fog_classifier_v1",
+    "samples_evaluated": 12,
+    "accuracy": 0.917,
+    "roc_auc": 0.986
+  },
+  "offline_metrics": {
+    "delay_mae_min": 8.71,
+    "delay_rmse_min": 12.39,
+    "fog_auc": 0.986,
+    "samples": 12,
+    "note": "Synthetic benchmark across clear, mist, moderate, and dense fog conditions"
+  }
+}
