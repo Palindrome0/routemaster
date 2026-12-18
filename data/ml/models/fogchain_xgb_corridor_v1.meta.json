@@ -1,0 +1,27 @@
+{
+  "features": [
+    "station_cat",
+    "station_sequence",
+    "sched_hour",
+    "sched_dow",
+    "temperature",
+    "humidity",
+    "visibility",
+    "wind_speed",
+    "precipitation",
+    "cloud_cover",
+    "weather_code",
+    "is_fog"
+  ],
+  "stations": [
+    "ASN",
+    "CNB",
+    "DDU",
+    "DGR",
+    "GAYA",
+    "HWH",
+    "NDLS",
+    "PRYJ"
+  ],
+  "note": "Trained on 2025-12-12..31, tested on 2026-01-01..15; arrival_reported was null in archive."
+}

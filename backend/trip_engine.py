@@ -368,7 +368,7 @@ def get_weather(code, lat, lng):
             "https://api.open-meteo.com/v1/forecast",
             params={
                 "latitude": lat, "longitude": lng,
-                "current": "temperature_2m,weather_code",
+                "current": "temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code",
                 "hourly": "visibility", "forecast_days": 1
             },
             timeout=10
@@ -390,6 +390,8 @@ def get_weather(code, lat, lng):
         foggy = (vis is not None and vis < 1000) or wcode in (45, 48)
         data = {
             "temp_c": cur.get("temperature_2m"),
+            "humidity": cur.get("relative_humidity_2m"),
+            "wind_speed": cur.get("wind_speed_10m"),
             "visibility_m": int(vis) if vis is not None else None,
             "label": "Dense fog" if (vis is not None and vis < 200) else label,
             "foggy": foggy
@@ -1095,27 +1097,56 @@ def evaluate_journey(leg1_train, junction, destination, leg2_train=None, user_la
         if isinstance(h.get("weather"), dict) and h["weather"].get("visibility_m") is not None
     ]
     min_vis_m = min(vis_vals) if vis_vals else None
+    _wx_list = [h["weather"] for h in prog1.get("upcoming_halts", []) if isinstance(h.get("weather"), dict)]
+    _j_wx = _wx_list[-1] if _wx_list else {}
+    _hum_vals = [w["humidity"] for w in _wx_list if w.get("humidity") is not None]
+    _tmp_vals = [w["temp_c"] for w in _wx_list if w.get("temp_c") is not None]
+    _wnd_vals = [w["wind_speed"] for w in _wx_list if w.get("wind_speed") is not None]
+    _max_hum = max(_hum_vals) if _hum_vals else _j_wx.get("humidity")
+    _min_tmp = min(_tmp_vals) if _tmp_vals else _j_wx.get("temp_c")
+    _avg_wnd = (sum(_wnd_vals) / len(_wnd_vals)) if _wnd_vals else _j_wx.get("wind_speed")
     leg1_features = {
+        "train_number": leg1_train,
+        "station_code": j_code,
         "dist_left_km": cur_dist_left,
         "current_delay_min": int(live1.get("delayMinutes") or 0),
         "fog_count": len(prog1["fog_stops"]),
         "min_vis_m": min_vis_m,
+        "humidity": _max_hum,
+        "temperature": _min_tmp,
+        "wind_speed": _avg_wnd,
         "staleness_min": prog1["staleness_min"],
-        "hour_ist": j_halt1["eta_dt"].hour,
+        "hour_ist": j_halt1["eta_dt"].hour + j_halt1["eta_dt"].minute / 60.0,
+        "sched_dow": j_halt1["eta_dt"].weekday(),
         "is_live": bool(live1.get("isLive", False)),
     }
     pred1 = predict_delay_distribution(leg1_features, is_leg2=False)
-    adj_eta1 = j_halt1["eta_dt"] + timedelta(minutes=pred1["extra_delay_min"])
+    ml_extra_min = round(float(pred1.get("extra_delay_min") or 0.0))
+    live_eta1_fmt = fmt_dt(j_halt1["eta_dt"])
+    adj_eta1 = j_halt1["eta_dt"] + timedelta(minutes=ml_extra_min)
 
     transfer = None
     if selected_leg2:
-        t_calc = _compute_transfer(adj_eta1, selected_leg2["dep_dt"], j_halt1["platform"], selected_leg2["platform"], j_code, j_foggy)
         pred2 = predict_delay_distribution(
-            {"fog_count": 1 if j_foggy else 0, "is_live": bool(selected_leg2.get("is_live", False))},
+            {
+                "train_number": selected_leg2.get("number"),
+                "station_code": j_code,
+                "hour_ist": selected_leg2["dep_dt"].hour + selected_leg2["dep_dt"].minute / 60.0,
+                "sched_dow": selected_leg2["dep_dt"].weekday(),
+                "fog_count": 1 if j_foggy else 0,
+                "min_vis_m": _j_wx.get("visibility_m", min_vis_m),
+                "humidity": _j_wx.get("humidity", _max_hum),
+                "temperature": _j_wx.get("temp_c", _min_tmp),
+                "wind_speed": _j_wx.get("wind_speed", _avg_wnd),
+                "is_live": bool(selected_leg2.get("is_live", False)),
+            },
             is_leg2=True,
         )
+        ml_extra2 = round(float(pred2.get("extra_delay_min") or 0.0))
+        adj_dep_dt = selected_leg2["dep_dt"] + timedelta(minutes=ml_extra2)
+        t_calc = _compute_transfer(adj_eta1, adj_dep_dt, j_halt1["platform"], selected_leg2["platform"], j_code, j_foggy)
         catch_prob, spread_min = model_conn_prob(
-            adj_eta1, selected_leg2["dep_dt"], t_calc["required_transfer_min"],
+            adj_eta1, adj_dep_dt, t_calc["required_transfer_min"],
             pred1["sigma_min"], pred2["sigma_min"],
         )
         transfer = {
@@ -1220,6 +1251,9 @@ def evaluate_journey(leg1_train, junction, destination, leg2_train=None, user_la
             "total_min": int((direct_dest_eta - adj_eta1).total_seconds() // 60) if direct_dest_eta else None,
             "dep_ts": int(j_halt1["eta_dt"].timestamp()),
             "duration_label": f"No wait · Ride {_fmt_dur((direct_dest_eta - adj_eta1).total_seconds() // 60)}" if direct_dest_eta else "No wait · stay onboard",
+            "predicted_delay_min": pred1.get("predicted_delay_min"),
+            "risk_level": pred1.get("risk_level"),
+            "delay_model": pred1.get("model"),
             "_sort_arr": direct_dest_eta or (j_halt1["eta_dt"] + timedelta(days=2)),
             "_rank_group": 0,
         })
@@ -1232,9 +1266,25 @@ def evaluate_journey(leg1_train, junction, destination, leg2_train=None, user_la
             continue
         if bt["dep_dt"].date() > max_dep_day:
             continue
-        tc = _compute_transfer(adj_eta1, bt["dep_dt"], j_halt1["platform"], bt["platform"], j_code, j_foggy)
-        p2 = predict_delay_distribution({"fog_count": 1 if j_foggy else 0, "is_live": bool(bt.get("is_live", False))}, is_leg2=True)
-        cp, _ = model_conn_prob(adj_eta1, bt["dep_dt"], tc["required_transfer_min"], pred1["sigma_min"], p2["sigma_min"])
+        p2 = predict_delay_distribution(
+            {
+                "train_number": bt.get("number"),
+                "station_code": j_code,
+                "hour_ist": bt["dep_dt"].hour + bt["dep_dt"].minute / 60.0,
+                "sched_dow": bt["dep_dt"].weekday(),
+                "fog_count": 1 if j_foggy else 0,
+                "min_vis_m": _j_wx.get("visibility_m", min_vis_m),
+                "humidity": _j_wx.get("humidity", _max_hum),
+                "temperature": _j_wx.get("temp_c", _min_tmp),
+                "wind_speed": _j_wx.get("wind_speed", _avg_wnd),
+                "is_live": bool(bt.get("is_live", False)),
+            },
+            is_leg2=True,
+        )
+        ml_extra2 = round(float(p2.get("extra_delay_min") or 0.0))
+        adj_dep_dt = bt["dep_dt"] + timedelta(minutes=ml_extra2)
+        tc = _compute_transfer(adj_eta1, adj_dep_dt, j_halt1["platform"], bt["platform"], j_code, j_foggy)
+        cp, _ = model_conn_prob(adj_eta1, adj_dep_dt, tc["required_transfer_min"], pred1["sigma_min"], p2["sigma_min"])
         seen_trains.add(bt["number"])
         can_make = tc["rail_margin_min"] >= 0
         primary_scored.append({**bt, "catch_prob_pct": cp, "can_make": can_make, "margin_min": tc["rail_margin_min"]})
@@ -1253,6 +1303,9 @@ def evaluate_journey(leg1_train, junction, destination, leg2_train=None, user_la
             "to_code": bt.get("dest_code") or d_code,
             "dep_date": bt["dep_dt"].strftime("%Y-%m-%d"),
             "can_make": can_make,
+            "predicted_delay_min": p2.get("predicted_delay_min"),
+            "risk_level": p2.get("risk_level"),
+            "delay_model": p2.get("model"),
             "wait_min": max(0, int((bt["dep_dt"] - adj_eta1).total_seconds() // 60)),
             "ride_min": int((bt["dest_arr_dt"] - bt["dep_dt"]).total_seconds() // 60) if bt.get("dest_arr_dt") else None,
             "total_min": int((bt["dest_arr_dt"] - adj_eta1).total_seconds() // 60) if bt.get("dest_arr_dt") else None,
@@ -1476,7 +1529,7 @@ def evaluate_journey(leg1_train, junction, destination, leg2_train=None, user_la
             "distance_to_junction_km": cur_dist_left,
             "last_updated_fmt": fmt_dt(prog1["last_dt"]) if live1.get("isLive") else None,
             "staleness_min": prog1["staleness_min"],
-            "eta_window": f"{prog1['eta_low_fmt']}–{prog1['eta_high_fmt']}",
+            "live_eta_fmt": live_eta1_fmt, "ml_extra_min": ml_extra_min, "eta_window": f"{prog1['eta_low_fmt']}–{prog1['eta_high_fmt']}",
             "stops": [
                 {
                     "code": s["code"], "name": s["name"],
@@ -1504,25 +1557,344 @@ def evaluate_journey(leg1_train, junction, destination, leg2_train=None, user_la
     }
 
 
-def parse_voice_query(text):
-    t = text or ""
-    trains = re.findall(r"\b\d{4,5}\b", t)
-    low = t.lower()
-    hits = []
+_VOICE_DIGIT_WORDS = {
+    "zero": "0", "oh": "0", "o": "0", "one": "1", "two": "2", "to": "2", "too": "2",
+    "three": "3", "four": "4", "for": "4", "five": "5", "six": "6", "seven": "7",
+    "eight": "8", "nine": "9",
+}
+_VOICE_DIGIT_ONLY_WORDS = {"zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"}
+
+_VOICE_ALIASES = {
+    "BWN": ["bardhaman", "barddhaman", "burdwan", "vardhaman", "bardaman", "burdman"],
+    "HWH": ["howrah", "haora", "howra"],
+    "NDLS": ["new delhi", "delhi"],
+    "PRYJ": ["prayagraj", "allahabad", "prayag"],
+    "CNB": ["kanpur"],
+    "DDU": ["mughalsarai", "mughal sarai", "deen dayal upadhyaya", "deen dayal", "dd upadhyaya"],
+    "SRP": ["serampore", "serampur"],
+    "BDC": ["bandel"],
+    "UDL": ["andal"],
+    "SDAH": ["sealdah"],
+    "SHM": ["shalimar"],
+    "KOAA": ["kolkata", "calcutta"],
+}
+_VOICE_JUNCTION_WORDS = {"at", "via", "through", "change", "changing", "changes", "connect", "connecting", "connection", "junction", "down", "off", "alight", "alighting", "stop", "halt"}
+_VOICE_DEST_WORDS = {"to", "reach", "reaching", "towards", "toward", "destination", "going", "bound", "heading", "head"}
+_VOICE_ORIGIN_WORDS = {"from"}
+_VOICE_BOARD_WORDS = {"catch", "board", "boarding", "take", "connecting", "connection", "connect", "next", "second", "onward"}
+_VOICE_TRAIN_TYPE_WORDS = {
+    "rajdhani", "express", "exp", "mail", "superfast", "sf", "duronto", "shatabdi", "garib", "rath",
+    "passenger", "special", "intercity", "local", "vande", "fast", "jan", "yuva", "sampark", "kranti",
+}
+_VOICE_FILLER_WORDS = {"the", "a", "an", "station", "railway", "jn", "junction", "of", "in"}
+_VOICE_NOT_PLACES = {
+    "train", "number", "today", "tomorrow", "tonight", "yesterday", "now", "will", "make", "catch", "have",
+    "this", "that", "there", "here", "home", "time", "next", "then", "just", "also", "please", "check",
+    "myself", "again", "late", "delay", "delayed", "running", "reach", "which", "what", "where", "when",
+}
+_VOICE_HOMOPHONES = {"to": "2", "too": "2", "for": "4", "fore": "4", "won": "1", "ate": "8", "tree": "3"}
+
+
+def _voice_normalize(text):
+    t = (text or "").lower()
+    t = t.replace("\u2019", "'")
+    t = re.sub(r"(\d),(?=\d)", r"\1", t)
+    t = re.sub(r"\b(double|triple)\s+(\w+)", lambda m: (_VOICE_DIGIT_WORDS.get(m.group(2), m.group(2)) * (2 if m.group(1) == "double" else 3)) if m.group(2) in _VOICE_DIGIT_WORDS or m.group(2).isdigit() else m.group(0), t)
+    t = re.sub(r"\b(?:[a-z]\s){2,3}[a-z]\b", lambda m: m.group(0).replace(" ", ""), t)
+    return t
+
+
+def _voice_train_numbers(norm):
+    tokens = re.findall(r"[a-z]+|\d+", norm)
+    found = []
+    buf = ""
+
+    def flush():
+        nonlocal buf
+        if len(buf) == 5 and buf not in found:
+            found.append(buf)
+        buf = ""
+
+    def digitish(t):
+        return bool(t) and (t.isdigit() or t in _VOICE_DIGIT_ONLY_WORDS)
+
+    for i, tok in enumerate(tokens):
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+        if tok.isdigit():
+            if len(tok) >= 5:
+                buf = tok
+                flush()
+            else:
+                buf += tok
+                if len(buf) >= 5:
+                    flush()
+            continue
+        if tok in _VOICE_DIGIT_ONLY_WORDS:
+            buf += _VOICE_DIGIT_WORDS[tok]
+        elif tok in ("oh", "o") and buf:
+            buf += "0"
+        elif tok in _VOICE_HOMOPHONES:
+            if buf and (len(buf) == 4 or digitish(nxt)):
+                buf += _VOICE_HOMOPHONES[tok]
+            elif not buf and ((nxt.isdigit() and len(nxt) <= 4) or nxt in _VOICE_DIGIT_ONLY_WORDS):
+                buf = _VOICE_HOMOPHONES[tok]
+            else:
+                buf = ""
+        else:
+            buf = ""
+            continue
+        if len(buf) >= 5:
+            flush()
+    return found
+
+
+def _voice_skeleton(w):
+    return re.sub(r"[aeiouy]", "", w)
+
+
+def _voice_is_subsequence(small, big):
+    it = iter(big)
+    return all(ch in it for ch in small)
+
+
+def _voice_fuzzy_score(token, alias):
+    import difflib
+    r1 = difflib.SequenceMatcher(None, token, alias).ratio()
+    r2 = difflib.SequenceMatcher(None, _voice_skeleton(token), _voice_skeleton(alias)).ratio() * 0.95
+    score = max(r1, r2)
+    sk_a, sk_t = _voice_skeleton(alias), _voice_skeleton(token)
+    if len(sk_a) >= 4 and token[0] == alias[0] and len(alias) <= len(token) <= 2 * len(alias) + 1 and _voice_is_subsequence(sk_a, sk_t):
+        score = max(score, 0.83)
+    return score
+
+
+def _voice_alias_table():
+    table = []
     for s in SEED_STATIONS:
-        keys = [s["name"].lower().replace(" jn", ""), s["code"].lower()]
-        if s["code"] == "BWN":
-            keys.append("burdwan")
-        for k in keys:
-            pos = low.find(k)
-            if pos != -1 and s["code"] not in [c for _, c in hits]:
-                hits.append((pos, s["code"], s["name"]))
+        code = s["code"]
+        names = {s["name"].lower().replace(" jn", "").strip()}
+        names.update(_VOICE_ALIASES.get(code, []))
+        for n in names:
+            n = n.replace(" ", "")
+            if len(n) >= 4:
+                table.append((code, s["name"], n))
+    return table
+
+
+def _voice_station_hits(norm):
+    hits = []
+    seen = set()
+    for s in SEED_STATIONS:
+        code = s["code"]
+        base = s["name"].lower()
+        keys = {base, base.replace(" jn", "").strip(), code.lower()}
+        keys.update(_VOICE_ALIASES.get(code, []))
+        best = None
+        for k in sorted(keys, key=len, reverse=True):
+            if not k:
+                continue
+            m = re.search(r"(?<![a-z0-9])" + re.escape(k) + r"(?![a-z0-9])", norm)
+            if m and (best is None or m.start() < best[0]):
+                best = (m.start(), m.end())
+        if best and code not in seen:
+            seen.add(code)
+            hits.append({"pos": best[0], "end": best[1], "code": code, "name": s["name"], "heard": None})
+
+    cue_words = _VOICE_JUNCTION_WORDS | _VOICE_DEST_WORDS | _VOICE_ORIGIN_WORDS
+    toks = list(re.finditer(r"[a-z]+", norm))
+    table = _voice_alias_table()
+
+    def best_match(word):
+        return max(((_voice_fuzzy_score(word, a), c, nm) for c, nm, a in table), default=(0, None, None))
+
+    def usable(word):
+        return len(word) >= 4 and word not in _VOICE_NOT_PLACES and word not in cue_words and word not in _VOICE_TRAIN_TYPE_WORDS and word not in _VOICE_FILLER_WORDS
+
+    def take(start, end, word, score_needed):
+        if any(h["pos"] < end and start < h["end"] for h in hits):
+            return False
+        score, code, name = best_match(word)
+        if score >= score_needed and code not in seen:
+            seen.add(code)
+            hits.append({"pos": start, "end": end, "code": code, "name": name, "heard": norm[start:end]})
+            return True
+        return False
+
+    stop_words = cue_words | _VOICE_NOT_PLACES | _VOICE_TRAIN_TYPE_WORDS | {"connecting", "connection", "train", "board", "boarded", "yesterday", "today", "tomorrow"}
+
+    def dynamic_lookup(start, end, phrase):
+        if any(h["pos"] < end and start < h["end"] for h in hits):
+            return False
+        q = phrase.strip()
+        if len(q) < 3:
+            return False
+        try:
+            res = search_stations(q) or []
+        except Exception:
+            res = []
+        if not res:
+            return False
+        ql = q.lower()
+        pick = next(
+            (r for r in res if ql == (r.get("code") or "").lower() or ql in (r.get("name") or "").lower()),
+            res[0],
+        )
+        code = (pick.get("code") or "").upper()
+        name = pick.get("name") or code
+        if code and code not in seen:
+            seen.add(code)
+            hits.append({"pos": start, "end": end, "code": code, "name": name, "heard": norm[start:end]})
+            return True
+        return False
+
+    for i, m in enumerate(toks):
+        if m.group(0) not in cue_words:
+            continue
+        j = i + 1
+        while j < len(toks) and toks[j].group(0) in _VOICE_FILLER_WORDS:
+            j += 1
+        if j >= len(toks):
+            continue
+        t = toks[j]
+        word = t.group(0)
+        if len(word) < 3 or word in _VOICE_NOT_PLACES or word in cue_words or word in _VOICE_TRAIN_TYPE_WORDS:
+            continue
+        end_idx = j + 1
+        while end_idx < len(toks) and end_idx < j + 3:
+            w_next = toks[end_idx].group(0)
+            if w_next in stop_words or w_next.isdigit():
                 break
-    hits.sort()
+            end_idx += 1
+        phrase = " ".join(toks[k].group(0) for k in range(j, end_idx))
+        span_end = toks[end_idx - 1].end()
+        if j + 1 < len(toks):
+            t2 = toks[j + 1]
+            w2 = t2.group(0)
+            if w2 not in cue_words and w2 not in _VOICE_NOT_PLACES and w2 not in _VOICE_TRAIN_TYPE_WORDS and take(t.start(), t2.end(), word + w2, 0.85):
+                continue
+        if usable(word) and take(t.start(), span_end, word, 0.82):
+            continue
+        if phrase not in stop_words:
+            dynamic_lookup(t.start(), span_end, phrase)
+    for t in toks:
+        word = t.group(0)
+        if len(word) >= 6 and usable(word):
+            take(t.start(), t.end(), word, 0.9)
+
+    hits = [h for h in hits if not any(o is not h and o["pos"] <= h["pos"] and o["end"] >= h["end"] and (o["end"] - o["pos"]) > (h["end"] - h["pos"]) for o in hits)]
+    kept = []
+    for h in hits:
+        nxt = re.match(r"\s+([a-z]+)", norm[h["end"]:])
+        if nxt and nxt.group(1) in _VOICE_TRAIN_TYPE_WORDS:
+            continue
+        kept.append(h)
+    kept.sort(key=lambda h: h["pos"])
+    return kept
+
+
+def _voice_cue(before):
+    words = re.findall(r"[a-z]+", before)[-4:]
+    for w in reversed(words):
+        if w in _VOICE_ORIGIN_WORDS:
+            if any(b in _VOICE_BOARD_WORDS for b in re.findall(r"[a-z]+", before)):
+                return "J"
+            return "O"
+        if w in _VOICE_DEST_WORDS:
+            return "D"
+        if w in _VOICE_JUNCTION_WORDS:
+            return "J"
+    return None
+
+
+def _voice_correct_text(raw, hits):
+    out = raw
+    out = re.sub(r"\b(?:trend|trained|tren|trane|trade|drain|rain)\b(?=\s+(?:number|no\.?|num\b|\d))", "train", out, flags=re.I)
+    out = re.sub(r"\b(?:no|num)\.?(?=\s*\d)", "no.", out, flags=re.I)
+    for h in hits:
+        if h.get("heard"):
+            out = re.sub(r"\b" + r"\s+".join(re.escape(w) for w in h["heard"].split()) + r"\b", h["name"].replace(" Jn", ""), out, flags=re.I)
+    return out
+
+
+def parse_voice_query(text):
+    raw = text or ""
+    norm = _voice_normalize(raw)
+    trains = _voice_train_numbers(norm)
+    hits = _voice_station_hits(norm)
+
+    junction = None
+    destination = None
+    candidates = []
+    for h in hits:
+        before = norm[max(0, h["pos"] - 60):h["pos"]]
+        kind = _voice_cue(before)
+        if kind == "O":
+            continue
+        candidates.append((h, kind))
+
+    for h, kind in candidates:
+        if kind == "J" and junction is None:
+            junction = h
+        elif kind == "D" and destination is None:
+            destination = h
+
+    rest = [h for h, k in candidates if k is None and h is not junction and h is not destination]
+    if junction is None and destination is None and len(rest) >= 2:
+        junction, destination = rest[0], rest[-1]
+    else:
+        for h in rest:
+            if junction is None and destination is not None and h["pos"] < destination["pos"]:
+                junction = h
+            elif destination is None and junction is not None and h["pos"] > junction["pos"]:
+                destination = h
+            elif junction is None and destination is None:
+                if h["code"] in KOLKATA_TERMINALS or h["code"] in DELHI_TERMINALS:
+                    destination = h
+                else:
+                    junction = h
+
+    if junction and destination and junction["code"] == destination["code"]:
+        destination = None
+
+    leg1_date = None
+    if re.search(r"\bday before yesterday\b", norm):
+        leg1_date = (datetime.now(IST) - timedelta(days=2)).date().isoformat()
+    elif re.search(r"\byesterday\b", norm):
+        leg1_date = (datetime.now(IST) - timedelta(days=1)).date().isoformat()
+
+    used = [h for h in (junction, destination) if h]
+    fuzzy = [{"heard": h["heard"], "matched": h["name"]} for h in used if h.get("heard")]
     return {
-        "raw_text": t,
+        "raw_text": raw,
+        "corrected_text": _voice_correct_text(raw, used),
+        "fuzzy": fuzzy,
         "leg1_train": trains[0] if len(trains) >= 1 else None,
         "leg2_train": trains[1] if len(trains) >= 2 else None,
-        "junction": hits[0][1] if len(hits) >= 2 else ("BWN" if "bardhaman" in low or "burdwan" in low else None),
-        "destination": hits[-1][1] if len(hits) >= 2 else ("HWH" if "howrah" in low else None)
+        "leg1_date": leg1_date,
+        "junction": junction["code"] if junction else None,
+        "junction_name": junction["name"] if junction else None,
+        "destination": destination["code"] if destination else None,
+        "destination_name": destination["name"] if destination else None,
     }
+
+
+def parse_voice_with_alternatives(text, alternatives=None):
+    primary = parse_voice_query(text)
+    seen = {(text or "").strip()}
+    for alt in (alternatives or [])[:4]:
+        if not isinstance(alt, str) or not alt.strip() or alt.strip() in seen:
+            continue
+        seen.add(alt.strip())
+        a = parse_voice_query(alt)
+        if primary["leg1_train"] is None and a["leg1_train"]:
+            primary["leg1_train"] = a["leg1_train"]
+            primary["leg2_train"] = primary["leg2_train"] or a["leg2_train"]
+        elif primary["leg2_train"] is None and a["leg2_train"] and a["leg1_train"] == primary["leg1_train"]:
+            primary["leg2_train"] = a["leg2_train"]
+        for key, name_key in (("junction", "junction_name"), ("destination", "destination_name")):
+            if primary[key] is None and a[key] and a[key] != primary["destination" if key == "junction" else "junction"]:
+                primary[key], primary[name_key] = a[key], a[name_key]
+                primary["fuzzy"] = primary["fuzzy"] + [f for f in a["fuzzy"] if f["matched"] == a[name_key]]
+        if primary["leg1_date"] is None and a["leg1_date"]:
+            primary["leg1_date"] = a["leg1_date"]
+    return primary

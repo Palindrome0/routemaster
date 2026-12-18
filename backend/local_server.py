@@ -3,7 +3,8 @@ import json
 import os
 from urllib.parse import urlparse, parse_qs
 from backend.lambda_handlers import get_corridor_handler, inject_delay_handler, check_trip_handler
-from backend.trip_engine import evaluate_journey, list_cached_trains, parse_voice_query, search_stations, search_trains
+from backend.trip_engine import evaluate_journey, list_cached_trains, parse_voice_query, parse_voice_with_alternatives, search_stations, search_trains
+from backend.delay_model import _get_predictor
 
 CORS = {
     "Content-Type": "application/json",
@@ -80,19 +81,54 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._send(500, {"error": f"Failed to evaluate journey: {e}"})
         elif self.path == "/voice-query":
-            vp = parse_voice_query(body.get("text", ""))
-            result = None
-            if vp["leg1_train"]:
-                try:
-                    result = evaluate_journey(
-                        leg1_train=vp["leg1_train"],
-                        junction=vp["junction"] or "BWN",
-                        destination=vp["destination"] or "HWH",
-                        leg2_train=vp["leg2_train"]
-                    )
-                except Exception as e:
-                    vp["error"] = str(e)
-            self._send(200, {"parsed": vp, "journey": result})
+            try:
+                vp = parse_voice_with_alternatives(body.get("text", ""), body.get("alternatives"))
+                junction = vp["junction"] or body.get("junction") or "BWN"
+                destination = vp["destination"] or body.get("destination") or "HWH"
+                result = None
+                if body.get("parse_only"):
+                    if not vp["leg1_train"]:
+                        vp["error"] = "I couldn't catch a 5-digit train number. Try saying, for example: train 12301 changing at Bardhaman to Howrah."
+                    self._send(200, {"parsed": vp, "journey": None, "used_junction": junction, "used_destination": destination})
+                    return
+                if not vp["leg1_train"]:
+                    vp["error"] = "I couldn't catch a 5-digit train number. Try saying, for example: train 12301 changing at Bardhaman to Howrah."
+                else:
+                    try:
+                        result = evaluate_journey(
+                            leg1_train=vp["leg1_train"],
+                            junction=junction,
+                            destination=destination,
+                            leg2_train=vp["leg2_train"],
+                            user_lat=body.get("user_lat"),
+                            user_lng=body.get("user_lng"),
+                            leg1_date=vp.get("leg1_date") or body.get("leg1_date") or None
+                        )
+                    except ValueError as e:
+                        vp["error"] = str(e)
+                    except Exception as e:
+                        vp["error"] = f"Failed to evaluate journey: {e}"
+                self._send(200, {"parsed": vp, "journey": result, "used_junction": junction, "used_destination": destination})
+            except Exception as e:
+                self._send(500, {"error": f"Voice query failed: {e}"})
+        elif self.path == "/fogchain-predict":
+            pred = _get_predictor()
+            if pred is None:
+                self._send(503, {"error": "fogchain_model_unavailable"})
+                return
+            try:
+                self._send(200, pred.predict_stop(**body))
+            except Exception as e:
+                self._send(400, {"error": str(e)})
+        elif self.path == "/fogchain-rank":
+            pred = _get_predictor()
+            if pred is None:
+                self._send(503, {"error": "fogchain_model_unavailable"})
+                return
+            try:
+                self._send(200, {"ranked": pred.rank_trains(body.get("candidates", []))})
+            except Exception as e:
+                self._send(400, {"error": str(e)})
         else:
             self._send(404, {"error": "not_found"})
 

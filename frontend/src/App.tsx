@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 const API = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
 
@@ -11,6 +11,7 @@ type OptionItem = {
   time_label: string; platform: string; status: string; fare: string
   train_number?: string; from_code?: string; to_code?: string; dep_date?: string; can_make: boolean
   wait_min?: number | null; ride_min?: number | null; total_min?: number | null; dep_ts?: number | null; arr_ts?: number | null; same_day?: boolean; duration_label?: string
+  predicted_delay_min?: number | null; risk_level?: 'LOW' | 'MODERATE' | 'HIGH' | 'SEVERE' | null; delay_model?: string | null
 }
 type Journey = {
   verdict: 'STAY_ON_TRAIN' | 'BAIL_OUT_BUS' | 'IMPOSSIBLE'
@@ -18,7 +19,7 @@ type Journey = {
   leg1: {
     number: string; name: string; is_live: boolean; status: string; delay_min: number
     current_station_name: string; distance_to_junction_km: number | null
-    last_updated_fmt: string | null; staleness_min: number; eta_window: string; stops: Stop[]
+    last_updated_fmt: string | null; staleness_min: number; eta_window: string; live_eta_fmt?: string; ml_extra_min?: number; stops: Stop[]
   }
   leg2: { number: string; name: string; dep_fmt: string; dest_arr_fmt: string; platform: string; delay_min: number; is_live: boolean } | null
   transfer: {
@@ -33,15 +34,63 @@ type Journey = {
   data_quality: { is_live: boolean; staleness_min: number; fog_stops: string[]; uncertainty_min: number }
 }
 
+type SpeechRecEvent = { results?: ArrayLike<ArrayLike<{ transcript: string }>> }
+
+const SILENCE_MS = 3000
+const MAX_LISTEN_MS = 45000
+
+function joinHeard(results: SpeechRecEvent['results'], k: number) {
+  const parts: string[] = []
+  for (const r of Array.from(results ?? [])) {
+    const t = (r[k]?.transcript ?? r[0]?.transcript ?? '').trim()
+    if (!t) continue
+    const last = parts[parts.length - 1]
+    if (last && t.toLowerCase().startsWith(last.toLowerCase())) parts[parts.length - 1] = t
+    else parts.push(t)
+  }
+  return parts.join(' ')
+}
+type SpeechRec = {
+  lang: string
+  interimResults: boolean
+  maxAlternatives: number
+  continuous: boolean
+  onresult: ((e: SpeechRecEvent) => void) | null
+  onerror: ((e: { error: string }) => void) | null
+  onend: (() => void) | null
+  start: () => void
+  stop: () => void
+}
 type BrowserSpeech = {
-  SpeechRecognition?: new () => { lang: string; onresult: (e: any) => void; onerror: () => void; onend: () => void; start: () => void }
-  webkitSpeechRecognition?: new () => { lang: string; onresult: (e: any) => void; onerror: () => void; onend: () => void; start: () => void }
+  SpeechRecognition?: new () => SpeechRec
+  webkitSpeechRecognition?: new () => SpeechRec
+}
+
+type VoiceInfo = {
+  corrected: string
+  fuzzy: { heard: string; matched: string }[]
+  chips: { label: string; value: string; note?: string }[]
+}
+
+const VOICE_ERRORS: Record<string, string> = {
+  'not-allowed': 'Microphone access is blocked. Allow the mic for this site in your browser settings, then try again.',
+  'service-not-allowed': 'Microphone access is blocked. Allow the mic for this site in your browser settings, then try again.',
+  'no-speech': "I didn't hear anything. Tap Voice query and speak right after it says Listening.",
+  'audio-capture': 'No microphone was found. Connect one and try again.',
+  'network': 'Speech recognition could not reach its service. Check your internet connection and try again.'
 }
 
 const VERDICT_STYLE = {
   STAY_ON_TRAIN: { border: 'border-l-emerald-600', badge: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
   BAIL_OUT_BUS: { border: 'border-l-amber-500', badge: 'bg-amber-50 text-amber-700 border-amber-200' },
   IMPOSSIBLE: { border: 'border-l-red-600', badge: 'bg-red-50 text-red-700 border-red-200' }
+}
+
+const RISK_STYLE: Record<string, string> = {
+  LOW: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  MODERATE: 'bg-amber-50 text-amber-700 border-amber-200',
+  HIGH: 'bg-orange-50 text-orange-700 border-orange-200',
+  SEVERE: 'bg-red-50 text-red-700 border-red-200'
 }
 
 function StationPicker({ label, value, onSelect }: { label: string; value: StationHit; onSelect: (s: StationHit) => void }) {
@@ -143,8 +192,8 @@ export default function App() {
   const [leg1, setLeg1] = useState('')
   const [leg1Date, setLeg1Date] = useState('')
   const [leg2, setLeg2] = useState('')
-  const [junction, setJunction] = useState<StationHit>({ code: 'BWN', name: 'Bardhaman' })
-  const [dest, setDest] = useState<StationHit>({ code: 'HWH', name: 'Howrah Jn' })
+  const [junction, setJunction] = useState<StationHit>({ code: '', name: '' })
+  const [dest, setDest] = useState<StationHit>({ code: '', name: '' })
   const [gps, setGps] = useState<{ lat: number; lng: number } | null>(null)
   const [gpsStatus, setGpsStatus] = useState('')
   const [showPnr, setShowPnr] = useState(false)
@@ -155,6 +204,17 @@ export default function App() {
   const [journey, setJourney] = useState<Journey | null>(null)
   const [listening, setListening] = useState(false)
   const [voiceText, setVoiceText] = useState('')
+  const recRef = useRef<SpeechRec | null>(null)
+  const silenceRef = useRef<number | null>(null)
+  const maxRef = useRef<number | null>(null)
+  const heardRef = useRef('')
+  const altsRef = useRef<string[]>([])
+  const baseRef = useRef('')
+  const stopRef = useRef(false)
+  const lastSpeechRef = useRef(0)
+  const startedRef = useRef(0)
+  const [voiceBusy, setVoiceBusy] = useState(false)
+  const [voiceInfo, setVoiceInfo] = useState<VoiceInfo | null>(null)
   const [seatClass, setSeatClass] = useState('3A')
   const [seatQuota, setSeatQuota] = useState('GN')
   const [seatMap, setSeatMap] = useState<Record<string, any>>({})
@@ -201,14 +261,11 @@ export default function App() {
     setPnrNote(d.message || 'PNR lookup unavailable.')
   }
 
-  const runCheck = async (overrideLeg2?: string, refresh = false) => {
-    const t1 = leg1.trim()
-    if (!t1) {
+  const checkJourney = async (v: { t1: string; t2: string; j: string; d: string; date: string }, refresh = false) => {
+    if (!v.t1) {
       setError('Enter your current train number or pick one from the list.')
       return
     }
-    const t2 = overrideLeg2 !== undefined ? overrideLeg2 : leg2.trim()
-    if (overrideLeg2 !== undefined) setLeg2(overrideLeg2)
     setLoading(true)
     setError('')
     try {
@@ -216,11 +273,11 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          leg1_train: t1,
-          junction: junction.code,
-          destination: dest.code,
-          leg1_date: leg1Date || null,
-          leg2_train: t2 || null,
+          leg1_train: v.t1,
+          junction: v.j,
+          destination: v.d,
+          leg1_date: v.date || null,
+          leg2_train: v.t2 || null,
           user_lat: gps?.lat ?? null,
           user_lng: gps?.lng ?? null,
           refresh
@@ -240,7 +297,74 @@ export default function App() {
     }
   }
 
+  const runCheck = async (overrideLeg2?: string, refresh = false) => {
+    const t2 = overrideLeg2 !== undefined ? overrideLeg2 : leg2.trim()
+    if (overrideLeg2 !== undefined) setLeg2(overrideLeg2)
+    await checkJourney({ t1: leg1.trim(), t2, j: junction.code, d: dest.code, date: leg1Date }, refresh)
+  }
+
+  const clearVoiceTimers = () => {
+    if (silenceRef.current !== null) window.clearTimeout(silenceRef.current)
+    if (maxRef.current !== null) window.clearTimeout(maxRef.current)
+    silenceRef.current = null
+    maxRef.current = null
+  }
+
+  const understandVoice = async (text: string, alternatives: string[]) => {
+    setVoiceBusy(true)
+    let toCheck: { t1: string; t2: string; j: string; d: string; date: string } | null = null
+    try {
+      const r = await fetch(`${API}/voice-query`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, alternatives, parse_only: true, junction: junction.code, destination: dest.code })
+      })
+      const d = await r.json()
+      if (!r.ok) {
+        setError(d.error || 'Voice query failed.')
+        return
+      }
+      const p = d.parsed || {}
+      if (!p.leg1_train) {
+        setVoiceInfo(null)
+        setError(p.error || "I couldn't catch a train number. Please try again.")
+        return
+      }
+      const jNew: StationHit = p.junction ? { code: p.junction, name: p.junction_name || p.junction } : junction
+      const dNew: StationHit = p.destination ? { code: p.destination, name: p.destination_name || p.destination } : dest
+      const dateNew: string = p.leg1_date || ''
+      setLeg1(p.leg1_train)
+      setLeg2(p.leg2_train || '')
+      setJunction(jNew)
+      setDest(dNew)
+      setLeg1Date(dateNew)
+      setJourney(null)
+      setVoiceInfo({
+        corrected: p.corrected_text || text,
+        fuzzy: p.fuzzy || [],
+        chips: [
+          { label: 'Current train', value: p.leg1_train },
+          { label: 'Start date', value: dateNew || 'latest live run' },
+          { label: 'Change at', value: `${jNew.name} (${jNew.code})`, note: p.junction ? undefined : 'not mentioned or not recognised, using current selection' },
+          { label: 'Connecting train', value: p.leg2_train || 'best option will be suggested' },
+          { label: 'Destination', value: `${dNew.name} (${dNew.code})`, note: p.destination ? undefined : 'not mentioned or not recognised, using current selection' }
+        ]
+      })
+      toCheck = { t1: p.leg1_train, t2: p.leg2_train || '', j: jNew.code, d: dNew.code, date: dateNew }
+    } catch {
+      setError('Could not reach backend server on port 8000.')
+    } finally {
+      setVoiceBusy(false)
+    }
+    if (toCheck) await checkJourney(toCheck)
+  }
+
   const startVoice = () => {
+    if (listening) {
+      stopRef.current = true
+      recRef.current?.stop()
+      return
+    }
     const w = window as unknown as BrowserSpeech
     const SR = w.SpeechRecognition || w.webkitSpeechRecognition
     if (!SR) {
@@ -248,26 +372,78 @@ export default function App() {
       return
     }
     const rec = new SR()
+    recRef.current = rec
     rec.lang = 'en-IN'
+    rec.continuous = true
+    rec.interimResults = true
+    rec.maxAlternatives = 3
+    heardRef.current = ''
+    altsRef.current = []
+    baseRef.current = ''
+    stopRef.current = false
+    lastSpeechRef.current = 0
+    startedRef.current = Date.now()
+    let failed = false
+    setError('')
+    setVoiceText('')
+    setVoiceInfo(null)
     setListening(true)
-    rec.onresult = async (e: any) => {
-      const text = e.results?.[0]?.[0]?.transcript || ''
-      setVoiceText(text)
-      const r = await fetch(`${API}/voice-query`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text })
-      })
-      const d = await r.json()
-      const p = d.parsed || {}
-      if (p.leg1_train) setLeg1(p.leg1_train)
-      if (p.leg2_train) setLeg2(p.leg2_train)
-      if (d.journey) setJourney(d.journey)
-      else if (p.error) setError(p.error)
+
+    const requestStop = () => {
+      stopRef.current = true
+      rec.stop()
     }
-    rec.onerror = () => setListening(false)
-    rec.onend = () => setListening(false)
-    rec.start()
+
+    rec.onresult = e => {
+      const base = baseRef.current
+      const primary = `${base} ${joinHeard(e.results, 0)}`.trim()
+      heardRef.current = primary
+      altsRef.current = [1, 2].map(k => `${base} ${joinHeard(e.results, k)}`.trim()).filter(a => a && a !== primary)
+      lastSpeechRef.current = Date.now()
+      setVoiceText(primary)
+      if (silenceRef.current !== null) window.clearTimeout(silenceRef.current)
+      silenceRef.current = window.setTimeout(requestStop, SILENCE_MS)
+    }
+    rec.onerror = e => {
+      if (e.error === 'aborted') return
+      if (e.error !== 'no-speech' || !heardRef.current) {
+        failed = true
+        stopRef.current = true
+        setError(VOICE_ERRORS[e.error] || `Voice input failed (${e.error}). Please try again.`)
+      }
+    }
+    rec.onend = () => {
+      const now = Date.now()
+      const quietFor = now - lastSpeechRef.current
+      if (!failed && !stopRef.current && lastSpeechRef.current > 0 && quietFor < SILENCE_MS && now - startedRef.current < MAX_LISTEN_MS) {
+        baseRef.current = heardRef.current
+        try {
+          rec.start()
+          return
+        } catch {
+        }
+      }
+      clearVoiceTimers()
+      setListening(false)
+      const text = heardRef.current.trim()
+      const alts = altsRef.current
+      heardRef.current = ''
+      if (failed) return
+      if (!text) {
+        setError("I didn't hear anything. Tap Voice query and speak right after it says Listening.")
+        return
+      }
+      void understandVoice(text, alts)
+    }
+
+    try {
+      rec.start()
+      maxRef.current = window.setTimeout(requestStop, MAX_LISTEN_MS)
+    } catch {
+      clearVoiceTimers()
+      setListening(false)
+      setError('Could not start the microphone. Please try again.')
+    }
   }
 
   const speak = (text: string) => {
@@ -290,15 +466,53 @@ export default function App() {
             onClick={startVoice}
             className={`text-xs font-medium px-3 py-1.5 rounded-lg border transition ${listening ? 'border-[#2563EB] bg-blue-50 text-[#2563EB]' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
           >
-            {listening ? 'Listening...' : 'Voice query'}
+            {listening ? 'Listening… tap to stop' : 'Voice query'}
           </button>
         </div>
       </header>
 
       <main className="max-w-5xl mx-auto px-5 py-6 space-y-5">
-        {voiceText && (
-          <div className="text-xs text-slate-600 bg-white border border-slate-200 rounded-lg px-3.5 py-2">
-            Heard: "{voiceText}"
+        {(voiceText || voiceBusy || voiceInfo) && (
+          <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5 space-y-2 text-xs">
+            {voiceText && (
+              <div className="text-slate-600">
+                <span className="font-medium text-slate-700">{listening ? 'Listening: ' : 'Heard: '}</span>
+                “{voiceText}”{listening && <span className="text-slate-400"> …</span>}
+              </div>
+            )}
+            {voiceBusy && <div className="text-slate-500">Understanding…</div>}
+            {voiceInfo && !listening && (
+              <div className="border-t border-slate-100 pt-2 space-y-2">
+                {voiceInfo.corrected.trim() !== voiceText.trim() && (
+                  <div className="text-slate-700">
+                    <span className="font-medium">Corrected: </span>“{voiceInfo.corrected}”
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-1.5">
+                  {voiceInfo.chips.map(c => (
+                    <span key={c.label} className="px-2 py-1 rounded-md bg-slate-50 border border-slate-200 text-slate-700">
+                      <span className="text-slate-500">{c.label}: </span>
+                      <span className="font-medium">{c.value}</span>
+                      {c.note && <span className="text-slate-400"> ({c.note})</span>}
+                    </span>
+                  ))}
+                </div>
+                {voiceInfo.fuzzy.map(f => (
+                  <div key={f.heard} className="text-slate-500">“{f.heard}” was read as {f.matched}.</div>
+                ))}
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-slate-500">Checked with these details. If something is wrong, fix that box and check again.</span>
+                  <button
+                    type="button"
+                    onClick={() => runCheck()}
+                    disabled={loading}
+                    className="h-8 px-4 text-xs font-medium text-white bg-[#2563EB] hover:bg-blue-700 disabled:opacity-60 rounded-lg"
+                  >
+                    {loading ? 'Tracking...' : 'Check again'}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -359,6 +573,11 @@ export default function App() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className={`text-xs font-medium px-2.5 py-0.5 rounded-full border ${vs.badge}`}>{journey.risk_label}</span>
+                  {(journey.leg1.ml_extra_min ?? 0) > 0 && (
+                    <span className="text-xs font-medium px-2.5 py-0.5 rounded-full border bg-amber-50 text-amber-700 border-amber-200">
+                      +{journey.leg1.ml_extra_min}m ML (live {journey.leg1.live_eta_fmt})
+                    </span>
+                  )}
                   <span className="text-xs text-slate-500">
                     {journey.leg1.is_live
                       ? `Live · near ${journey.leg1.current_station_name} · ${journey.leg1.delay_min > 0 ? `${journey.leg1.delay_min}m late` : 'on time'} · updated ${journey.leg1.last_updated_fmt}`
@@ -481,6 +700,14 @@ export default function App() {
                             {opt.mode}
                           </span>
                           <span className="text-sm font-medium text-slate-900">{opt.title}</span>
+                          {opt.mode === 'TRAIN' && (opt.risk_level || opt.predicted_delay_min != null) && (
+                            <span
+                              title={opt.delay_model || 'fogchain_xgb_india_v2'}
+                              className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${RISK_STYLE[opt.risk_level || 'LOW'] || RISK_STYLE.LOW}`}
+                            >
+                              {opt.risk_level ? opt.risk_level : 'ML'}{opt.predicted_delay_min != null ? ` · +${Math.round(opt.predicted_delay_min)}m pred` : ''}
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs text-slate-500 mt-0.5">{opt.subtitle}</div>
                         {opt.duration_label && (

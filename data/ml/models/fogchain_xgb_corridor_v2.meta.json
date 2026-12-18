@@ -1,0 +1,19 @@
+{
+  "features": [
+    "station_cat",
+    "station_sequence",
+    "sched_hour",
+    "sched_dow",
+    "log_vis",
+    "is_fog",
+    "humidity",
+    "temperature",
+    "wind_speed",
+    "station_med_delay",
+    "train_med_delay",
+    "prev_delay",
+    "has_prev_delay"
+  ],
+  "objective": "reg:absoluteerror",
+  "global_median": 36.0
+}
