@@ -1,18 +1,9 @@
-# RouteMaster (FogChain)
+# RouteMaster 
 
 Live connection, fog-delay, and railway policy intelligence assistant for Indian Railways travelers. Built with a React + TypeScript + Tailwind CSS frontend and a Python backend (`backend/local_server.py` + `trip_engine.py`), combining live station boards, weather/visibility forecasts, deterministic journey evaluation, ML delay scenarios, and grounded policy Q&A.
 
 ---
 
-## Highlights
-
-* **Passenger-first UI:** Light sky-blue (`#F0F7FF`) canvas with `#2563EB` accents and a GitHub-inspired dark mode (`localStorage`-persisted), centered topbar navigation (`Route Planner` and `Weather & Delays`), edge-to-edge header/footer, and GPU-composited transitions.
-* **Location-synced weather & hubs:** Sticky right-side 12-hour forecast card with temperature curve, fog-clearance meter, and station switcher synced with the **5 closest major railway junctions** (e.g., `ASN`, `DHN`, `ADRA`, `PRR`, `JSME`) in **Weather & Delays**.
-* **Station-scoped live delays:** `GET /station-delays?station=<CODE>&hours=4` fetches live arrivals/departures from RailRadar, parses nested `train` / `stop` / `live` payloads, filters to delayed trains (`delay_min > 0`), and caches per station for 3 minutes.
-* **Graceful fallback & stale-feed control:** Falls back cleanly to `/ops-corridor` when `RAILRADAR_API_KEY` is unset or upstream fails, keeping >6-hour-old checks collapsed behind an explicit toggle.
-* **Grounded Travel Help & Voice:** `/agent-query` answers refund, TDR, Tatkal, and fog-rule questions with citations and route context, paired with `en-IN` speech recognition and read-aloud controls.
-
----
 
 ## System Architecture
 
@@ -66,7 +57,7 @@ Grounded Response + Section Citations + Optional Speech Synthesis
 | :--- | :--- |
 | `backend/local_server.py` | Stdlib HTTP server (`BaseHTTPRequestHandler` / `ThreadingHTTPServer`), `.env` key loader, `GET /station-delays`, `GET /ops-corridor`, `GET /model-registry`, `POST /agent-query` |
 | `trip_engine.py` | Core railway journey evaluation, connection buffer logic, and delay propagation helpers |
-| `frontend/src/App.tsx` | Top-level shell, shared `activeLoc` state, GitHub dark/light theme sync, `Route Planner` & `Weather & Delays` views |
+| `frontend/src/App.tsx` | Top-level shell, shared `activeLoc` state, dark/light theme sync, `Route Planner` & `Weather & Delays` views |
 | `frontend/src/components/LiveWeatherBanner.tsx` | Memoized right-side weather card, 2-minute client cache, 12-hour scrollable forecast & curve |
 | `frontend/src/components/OperationsDashboard.tsx` | Station search, GPS sync, station-scoped delay tables, 5-hub visibility table, buffer guide |
 | `frontend/src/components/TravelHelpAssistant.tsx` | Policy/rule Q&A, route-aware quick prompts, voice input (`en-IN`), copy & listen actions |
